@@ -25,11 +25,35 @@ namespace STaTool.utils {
         private string _curveStoragePath;
         private volatile bool _plcFlagDetected = false;
         private const int _checkDelay = 500;
-        private const int _curveHeaderButtonIndex = 1;
-        private const int _saveButtonIndex = 4;
+        private const int _updateDoubleClickGap = 500;
         private const int _curveFileCheckAttempts = 10;
         private const int _curveFileCheckDelay = 100;
         private static readonly string[] _curveFiles = { "Curves graph_ang.crv", "Curves graph.crv" };
+
+        /// <summary>
+        /// 单个步骤的点击与校验行为。
+        /// </summary>
+        private sealed class StepDefinition {
+            public ClickVerifyMode VerifyMode { get; init; }
+            public int? AppearStepIndex { get; init; }
+            public int ClickCount { get; init; } = 1;
+            public int ClickGap { get; init; } = _updateDoubleClickGap;
+            public bool ClickBelow { get; init; }
+            public bool IsSaveStep { get; init; }
+        }
+
+        /// <summary>
+        /// 按钮顺序与 MainForm.ButtonStartFetch_Click 中构造的按钮列表一致。
+        /// </summary>
+        private static readonly StepDefinition[] _steps = {
+            new() { ClickCount = 2 },                                             // 更新：不校验，点两次
+            new() { VerifyMode = ClickVerifyMode.Disappear, ClickBelow = true },  // 曲线表头：弹出新界面后按钮不可见
+            new() { VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 3 },   // 导出：等待 BLM 按钮出现
+            new() { VerifyMode = ClickVerifyMode.Disappear },                     // BLM：被弹窗挡住
+            new() { VerifyMode = ClickVerifyMode.Disappear, IsSaveStep = true },  // 保存
+            new() { VerifyMode = ClickVerifyMode.Disappear },                     // 确认
+            new() { VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 0 },   // 关闭：等待更新按钮重新出现
+        };
 
         public ImageButtonClickerToolForm(MainForm mainForm,
                                           List<string> imageButtons,
@@ -202,9 +226,10 @@ namespace STaTool.utils {
 
             for (int i = 0; i < _imageButtons.Count; i++) {
                 token.ThrowIfCancellationRequested();
+                StepDefinition step = _steps[i];
 
                 // 点击"保存"前一步：先把另存为对话框导航到配置目录，再删除旧曲线文件
-                if (i == _saveButtonIndex && !string.IsNullOrEmpty(_curveStoragePath)) {
+                if (step.IsSaveStep && !string.IsNullOrEmpty(_curveStoragePath)) {
                     if (enableSaveDialogNavigation) {
                         clicker.NavigateSaveDialogTo(_curveStoragePath);
                     }
@@ -232,10 +257,12 @@ namespace STaTool.utils {
                 }
 
                 string btnImg = FileUtil.GetImagePath(_imageButtons[i]);
-                bool clicked = i == _curveHeaderButtonIndex
-                    ? await clicker.ClickButtonByImage_Special(btnImg)
-                    : await clicker.ClickButtonByImage(btnImg);
-                if (!clicked) {
+                string? appearImg = step.AppearStepIndex is int appearIndex
+                    ? FileUtil.GetImagePath(_imageButtons[appearIndex])
+                    : null;
+
+                if (!await clicker.ClickButtonByImage(btnImg, step.VerifyMode, appearImg,
+                                                      clickBelow: step.ClickBelow)) {
                     log.Warn($"按钮点击失败: {_imageButtons[i]}, 图片: {btnImg}");
                     WidgetUtils.ShowErrorPopUp(
                         $"按钮操作失败，已中止本轮抓取！\n\n" +
@@ -243,6 +270,14 @@ namespace STaTool.utils {
                         $"图片: {btnImg}\n\n" +
                         $"请检查界面状态后重新触发。");
                     return false;
+                }
+
+                // 部分步骤点两次保险（当前仅更新）；第二次点击失败只记日志，不中止本轮
+                if (step.ClickCount > 1) {
+                    await Task.Delay(step.ClickGap, token);
+                    if (!await clicker.ClickButtonByImage(btnImg, ClickVerifyMode.None)) {
+                        log.Warn($"按钮第二次点击失败: {_imageButtons[i]}, 图片: {btnImg}");
+                    }
                 }
 
                 await Task.Delay(clickInterval, token);

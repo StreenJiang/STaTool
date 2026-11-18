@@ -7,12 +7,24 @@ using WindowsInput.Native;
 
 namespace STaTool.utils {
 
+    /// <summary>
+    /// 点击后的校验方式。
+    /// </summary>
+    public enum ClickVerifyMode {
+        /// <summary>不校验，点击后直接视为成功。</summary>
+        None,
+        /// <summary>等待按钮图片消失。</summary>
+        Disappear,
+        /// <summary>等待另一张图片（通常是下一步的按钮）出现。</summary>
+        Appear
+    }
+
     public class ImageRecognitionClicker {
         private ILog log;
         private readonly InputSimulator _inputSimulator = new InputSimulator();
         private const int RETRY_DELAY = 100;
         private const int LOCATE_RETRIES = 3;
-        private const int CLICK_ROUNDS = 3;
+        private const int VERIFY_TIMEOUT = 2000;
 
         public bool InitOk { get; set; } = true;
 
@@ -22,51 +34,77 @@ namespace STaTool.utils {
 
         /// <summary>
         /// 通过图像识别点击按钮。点击前定位失败按 100ms 间隔重试，最多 3 次；
-        /// 点击后再次检测，图片消失视为点击成功，仍可见则重试点击，最多 3 轮。
+        /// 点击后按 verifyMode 校验，校验期间每 100ms 轮询一次，最多等待 2 秒，不会重复点击。
         /// </summary>
         /// <param name="templateImagePath">按钮模板图片路径(PNG)</param>
+        /// <param name="verifyMode">点击后的校验方式</param>
+        /// <param name="appearImagePath">verifyMode 为 Appear 时，需要等待出现的模板图片路径</param>
+        /// <param name="clickBelow">true 时点击模板下方区域（曲线表头专用）</param>
         /// <param name="threshold">匹配阈值(0-1)</param>
         /// <returns>是否成功点击</returns>
-        public async Task<bool> ClickButtonByImage(string templateImagePath, double threshold = 0.9) {
+        public async Task<bool> ClickButtonByImage(string templateImagePath,
+                                                   ClickVerifyMode verifyMode,
+                                                   string? appearImagePath = null,
+                                                   bool clickBelow = false,
+                                                   double threshold = 0.9) {
             using var templateMat = LoadTemplate(templateImagePath);
             if (templateMat == null) {
                 return false;
             }
 
-            for (int loop = 1; loop <= CLICK_ROUNDS; loop++) {
-                // 点击前定位：最多重试 3 次
-                if (!await ClickOnce(templateMat, templateImagePath, threshold, clickBelow: false)) {
-                    return false;
-                }
-
-                // 点击后再次检测，图片消失视为点击成功
-                await Task.Delay(RETRY_DELAY);
-                if (FindTemplate(templateMat, templateImagePath, threshold, clickBelow: false) == null) {
-                    return true;
-                }
-
-                if (loop < CLICK_ROUNDS) {
-                    log.Warn($"Button [{templateImagePath}] is still visible after click, retrying ({loop}/{CLICK_ROUNDS}).");
-                }
+            if (!await ClickOnce(templateMat, templateImagePath, threshold, clickBelow)) {
+                return false;
             }
 
-            log.Warn($"Button [{templateImagePath}] is still visible after {CLICK_ROUNDS} click attempts.");
-            return false;
+            return verifyMode switch {
+                ClickVerifyMode.Disappear => await WaitForDisappear(templateMat, templateImagePath, threshold, clickBelow),
+                ClickVerifyMode.Appear => await WaitForAppear(appearImagePath, threshold),
+                _ => true,
+            };
         }
 
         /// <summary>
-        /// 通过图像识别点击模板下方区域（曲线表头专用）。
-        /// 点击前定位失败按 100ms 间隔重试，最多 3 次；不做点击后校验。
+        /// 按 100ms 间隔轮询，直到按钮图片消失；超时返回 false。
         /// </summary>
-        /// <param name="templateImagePath">按钮模板图片路径(PNG)</param>
-        /// <param name="threshold">匹配阈值(0-1)</param>
-        /// <returns>是否成功点击</returns>
-        public async Task<bool> ClickButtonByImage_Special(string templateImagePath, double threshold = 0.9) {
-            using var templateMat = LoadTemplate(templateImagePath);
-            if (templateMat == null) {
+        private Task<bool> WaitForDisappear(Mat templateMat, string templateImagePath,
+                                            double threshold, bool clickBelow) {
+            return PollUntil(
+                () => FindTemplate(templateMat, templateImagePath, threshold, clickBelow) == null,
+                $"Button [{templateImagePath}] is still visible after {VERIFY_TIMEOUT}ms.");
+        }
+
+        /// <summary>
+        /// 按 100ms 间隔轮询，直到指定图片出现；超时返回 false。
+        /// </summary>
+        private async Task<bool> WaitForAppear(string? appearImagePath, double threshold) {
+            if (string.IsNullOrEmpty(appearImagePath)) {
+                log.Warn("Appear verification requires a template image path.");
                 return false;
             }
-            return await ClickOnce(templateMat, templateImagePath, threshold, clickBelow: true);
+
+            using var appearMat = LoadTemplate(appearImagePath);
+            if (appearMat == null) {
+                return false;
+            }
+
+            return await PollUntil(
+                () => FindTemplate(appearMat, appearImagePath, threshold, clickBelow: false) != null,
+                $"Expected image [{appearImagePath}] did not appear within {VERIFY_TIMEOUT}ms.");
+        }
+
+        /// <summary>
+        /// 按 100ms 间隔轮询，直到条件成立；超时记录日志并返回 false。
+        /// </summary>
+        private async Task<bool> PollUntil(Func<bool> condition, string timeoutMessage) {
+            for (int waited = 0; waited <= VERIFY_TIMEOUT; waited += RETRY_DELAY) {
+                if (condition()) {
+                    return true;
+                }
+                await Task.Delay(RETRY_DELAY);
+            }
+
+            log.Warn(timeoutMessage);
+            return false;
         }
 
         /// <summary>

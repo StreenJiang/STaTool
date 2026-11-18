@@ -35,12 +35,12 @@ dotnet run --project STaTool/STaTool.csproj
 **`ImageButtonClickerToolForm`** (`utils/ImageButtonClickerToolForm.cs`) 是曲线数据自动抓取的核心编排器：
 
 1. 连接 PLC，启动 `PlcPollingService` 轮询
-2. 检测到 PLC 指令后，按顺序对 8 个按钮执行图像识别点击（更新→曲线表头→导出→BLM→保存→是否替换→确认→关闭）
-3. 特定按钮有键盘快捷键回退（Alt+S 保存、Alt+Y 确认）
+2. 检测到 PLC 指令后，按顺序对 7 个按钮执行图像识别点击（更新→曲线表头→导出→BLM→保存→确认→关闭）
+3. 每步点击后按固定策略校验：更新不校验且点两次；曲线表头/BLM/保存/确认等待图片消失；导出等待 BLM 按钮出现；关闭等待更新按钮出现
 4. 每轮点击完成后通过 `FinishType`（OK=2/ERROR=3）写回 PLC 寄存器
 5. 全局键盘钩子：F10 可中止抓取
 
-**`ImageRecognitionClicker`** (`utils/ImageRecognitionClicker.cs`) — 使用 OpenCvSharp4 的 `MatchTemplate`（`CCoeffNormed`）进行屏幕截图与模板匹配。每秒重试 5 次，超时 5 秒。
+**`ImageRecognitionClicker`** (`utils/ImageRecognitionClicker.cs`) — 使用 OpenCvSharp4 的 `MatchTemplate`（`CCoeffNormed`）进行屏幕截图与模板匹配。点击前定位失败每 100ms 重试、最多 3 次；点击后按 100ms 间隔轮询校验，超时 2 秒。
 
 ### 数据层
 
