@@ -1,7 +1,6 @@
 using log4net;
 using OpenCvSharp;
 using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
 using WindowsInput;
 using WindowsInput.Native;
 
@@ -28,6 +27,13 @@ namespace STaTool.utils {
         private const int STEP_DELAY = 500;
 
         public bool InitOk { get; set; } = true;
+
+        /// <summary>
+        /// 每次点击后鼠标停留的位置（通常是浮窗标题栏）。
+        /// 鼠标若一直悬停在目标按钮上，会弹出同名 tooltip（如悬停「导出到crv」），
+        /// 该提示文字会被后续截图识别误匹配，干扰点击与回退。
+        /// </summary>
+        public System.Drawing.Point? ParkPoint { get; set; }
 
         public ImageRecognitionClicker() {
             log = LogManager.GetLogger(GetType());
@@ -271,7 +277,7 @@ namespace STaTool.utils {
         /// </summary>
         private void ClickAt(int x, int y) {
             // 移动鼠标到目标位置
-            SetCursorPos(x, y);
+            Cursor.Position = new System.Drawing.Point(x, y);
 
             // 模拟鼠标点击
             //GlobalInputSimulator.GlobalClick(x, y);
@@ -279,9 +285,11 @@ namespace STaTool.utils {
                 .LeftButtonDown()
                 .Sleep(50)
                 .LeftButtonUp();
-        }
 
-        [DllImport("user32.dll")]
-        private static extern bool SetCursorPos(int x, int y);
+            // 点击后立即把鼠标移开（浮窗标题栏），避免悬停 tooltip 干扰后续截图识别
+            if (ParkPoint is System.Drawing.Point park) {
+                Cursor.Position = park;
+            }
+        }
     }
 }

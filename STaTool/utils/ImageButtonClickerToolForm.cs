@@ -30,7 +30,8 @@ namespace STaTool.utils {
         private const int _checkDelay = 500;
         private const int _stepDelay = 500;
         private const int _curveHeaderPreClickDelay = 2000;
-        private const int _blmPreClickDelay = 1000;
+        // 与 1.0.10 之前的默认点击间隔一致：弹出 BLM 列表后需等 2 秒才能稳定点中
+        private const int _blmPreClickDelay = 2000;
         private const int _updateDoubleClickGap = 500;
         private const int _curveFileCheckAttempts = 10;
         private const int _curveFileCheckDelay = 100;
@@ -42,9 +43,7 @@ namespace STaTool.utils {
         private sealed class StepDefinition {
             public string Name { get; init; } = "";
             public ClickVerifyMode VerifyMode { get; init; }
-            public int? AppearStepIndex { get; init; }
-            public int ClickCount { get; init; } = 1;
-            public int ClickGap { get; init; } = _updateDoubleClickGap;
+            public bool ClickTwice { get; init; }
             public bool ClickBelow { get; init; }
             public bool IsSaveStep { get; init; }
             public int PreClickDelay { get; init; } = _stepDelay;
@@ -53,17 +52,18 @@ namespace STaTool.utils {
 
         /// <summary>
         /// 按钮顺序与 MainForm.ButtonStartFetch_Click 中构造的按钮列表一致。
+        /// Appear 校验统一等待「下一步」的按钮图片出现（最后一步回绕到第一步）。
         /// </summary>
         private static readonly StepDefinition[] _steps = {
-            new() { Name = "更新", ClickCount = 2 },                                             // 不校验，点两次
+            new() { Name = "更新", ClickTwice = true },                                          // 不校验，点两次
             new() { Name = "曲线表头", VerifyMode = ClickVerifyMode.Disappear, ClickBelow = true,
                     PreClickDelay = _curveHeaderPreClickDelay },                                  // 弹出新界面后按钮不可见
-            new() { Name = "导出到crv", VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 3 },  // 等待 BLM 按钮出现
-            new() { Name = "BLM Curve", VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 4,
+            new() { Name = "导出到crv", VerifyMode = ClickVerifyMode.Appear },                     // 等待 BLM 按钮出现
+            new() { Name = "BLM Curve", VerifyMode = ClickVerifyMode.Appear,
                     PreClickDelay = _blmPreClickDelay, RetryFromStepIndex = 2 },                 // 等保存按钮出现；点空则回退导出
             new() { Name = "保存", VerifyMode = ClickVerifyMode.Disappear, IsSaveStep = true },      // 保存
             new() { Name = "确认", VerifyMode = ClickVerifyMode.Disappear },                         // 确认
-            new() { Name = "关闭", VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 0 },       // 等待更新按钮重新出现
+            new() { Name = "关闭", VerifyMode = ClickVerifyMode.Appear },                            // 等待更新按钮重新出现
         };
 
         public ImageButtonClickerToolForm(MainForm mainForm,
@@ -167,12 +167,15 @@ namespace STaTool.utils {
             WidgetUtils.AppendMsg(
                 $"抓取配置：PLC {_plcIp}:{_plcPort}，标识检查间隔 {checkInterval}ms，曲线目录 {_curveStoragePath}");
 
+            // 每次点击后鼠标停到浮窗标题栏，避免悬停在目标按钮上弹出 tooltip 干扰识别
+            Point parkPoint = new Point(Left + (Width / 2), Top + 10);
+
             Task.Run(async () => {
                 WidgetUtils.AppendMsg("开始自动抓取曲线数据...");
                 log.Info("Start fetching curve data...");
 
                 var plcService = new PlcPollingService(fx5UModbusClient);
-                var clicker = new ImageRecognitionClicker();
+                var clicker = new ImageRecognitionClicker { ParkPoint = parkPoint };
 
                 if (!clicker.InitOk) {
                     WidgetUtils.AppendMsg("图像识别初始化失败，请检查截图是否正确！");
@@ -320,13 +323,14 @@ namespace STaTool.utils {
                 }
 
                 string btnImg = FileUtil.GetImagePath(_imageButtons[i]);
-                string? appearImg = step.AppearStepIndex is int appearIndex
-                    ? FileUtil.GetImagePath(_imageButtons[appearIndex])
+                string? appearImg = step.VerifyMode == ClickVerifyMode.Appear
+                    ? FileUtil.GetImagePath(_imageButtons[(i + 1) % _imageButtons.Count])
                     : null;
 
                 WidgetUtils.AppendMsg($"    模板图片：{Path.GetFileName(btnImg)}"
                     + (step.ClickBelow ? "（点击模板下方）" : ""));
-                WidgetUtils.AppendMsg($"    校验方式：{DescribeVerify(step, appearImg)}；点击次数：{step.ClickCount}");
+                WidgetUtils.AppendMsg($"    校验方式：{DescribeVerify(step, appearImg)}"
+                    + (step.ClickTwice ? "；点击两次" : ""));
 
                 Stopwatch stepWatch = Stopwatch.StartNew();
                 bool clicked = await clicker.ClickButtonByImage(btnImg, step.VerifyMode, appearImg,
@@ -360,9 +364,9 @@ namespace STaTool.utils {
                     $"    步骤 {i + 1} 完成：{step.Name}，耗时 {stepWatch.ElapsedMilliseconds}ms");
 
                 // 部分步骤点两次保险（当前仅更新）；第二次点击失败只记日志，不中止本轮
-                if (step.ClickCount > 1) {
-                    WidgetUtils.AppendMsg($"    执行第 2 次点击（间隔 {step.ClickGap}ms）");
-                    await Task.Delay(step.ClickGap, token);
+                if (step.ClickTwice) {
+                    WidgetUtils.AppendMsg($"    执行第 2 次点击（间隔 {_updateDoubleClickGap}ms）");
+                    await Task.Delay(_updateDoubleClickGap, token);
                     if (!await clicker.ClickButtonByImage(btnImg, ClickVerifyMode.None)) {
                         log.Warn($"按钮第二次点击失败: {_imageButtons[i]}, 图片: {btnImg}");
                         WidgetUtils.AppendMsg("    第 2 次点击失败（仅记录，不中止本轮）");
@@ -443,9 +447,13 @@ namespace STaTool.utils {
                 try {
                     foreach (var file in _curveFiles) {
                         string filePath = Path.Combine(storagePath, file);
-                        if (File.Exists(filePath) && File.GetLastWriteTime(filePath) >= roundStart) {
+                        if (!File.Exists(filePath)) {
+                            continue;
+                        }
+                        DateTime lastWrite = File.GetLastWriteTime(filePath);
+                        if (lastWrite >= roundStart) {
                             WidgetUtils.AppendMsg(
-                                $"    保存校验通过：{file}（写入时间 {File.GetLastWriteTime(filePath):HH:mm:ss}）");
+                                $"    保存校验通过：{file}（写入时间 {lastWrite:HH:mm:ss}）");
                             return true;
                         }
                     }
