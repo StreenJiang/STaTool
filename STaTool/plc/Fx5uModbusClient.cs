@@ -9,6 +9,8 @@ namespace STaTool.plc {
     public class Fx5uModbusClient {
         private ILog log = LogManager.GetLogger(typeof(Fx5uModbusClient));
         private ModbusClient _client;
+        // 心跳轮询与抓取流程会并发访问同一个连接，串行化以免请求/响应错位
+        private readonly object _syncRoot = new();
 
         /// <summary>
         /// 构造函数：初始化 ModbusClient 实例
@@ -24,9 +26,11 @@ namespace STaTool.plc {
         /// <param name="port">PLC 的端口号</param>
         public void Connect(string ipAddress, int port) {
             try {
-                _client.IPAddress = ipAddress;
-                _client.Port = port;
-                _client.Connect();
+                lock (_syncRoot) {
+                    _client.IPAddress = ipAddress;
+                    _client.Port = port;
+                    _client.Connect();
+                }
             } catch (Exception ex) {
                 log.Warn($"连接PLC失败：{ex.Message}", ex);
                 throw new Exception($"连接PLC失败：{ex.Message}", ex);
@@ -38,7 +42,9 @@ namespace STaTool.plc {
         /// </summary>
         public void Disconnect() {
             try {
-                _client.Disconnect();
+                lock (_syncRoot) {
+                    _client.Disconnect();
+                }
             } catch (Exception ex) {
                 // 可选：记录异常或忽略
                 log.Warn($"断开连接时发生错误：{ex.Message}", ex);
@@ -53,8 +59,10 @@ namespace STaTool.plc {
         /// <returns>返回寄存器值</returns>
         public int ReadRegister(int address) {
             try {
-                int[] regs = _client.ReadHoldingRegisters(address, 1);
-                return regs[0];
+                lock (_syncRoot) {
+                    int[] regs = _client.ReadHoldingRegisters(address, 1);
+                    return regs[0];
+                }
             } catch (Exception ex) {
                 log.Warn($"读取单个寄存器失败：{ex.Message}", ex);
                 throw new Exception($"读取单个寄存器失败：{ex.Message}", ex);
@@ -69,7 +77,9 @@ namespace STaTool.plc {
         /// <returns>返回读取到的寄存器值数组</returns>
         public int[] ReadRegisters(int startAddress, int count) {
             try {
-                return _client.ReadHoldingRegisters(startAddress, count);
+                lock (_syncRoot) {
+                    return _client.ReadHoldingRegisters(startAddress, count);
+                }
             } catch (Exception ex) {
                 log.Warn($"读取多个寄存器失败：{ex.Message}", ex);
                 throw new Exception($"读取多个寄存器失败：{ex.Message}", ex);
@@ -83,7 +93,9 @@ namespace STaTool.plc {
         /// <param name="value">要写入的整数值</param>
         public void WriteRegister(int address, int value) {
             try {
-                _client.WriteSingleRegister(address, value);
+                lock (_syncRoot) {
+                    _client.WriteSingleRegister(address, value);
+                }
             } catch (Exception ex) {
                 log.Warn($"写入单个寄存器失败：{ex.Message}", ex);
                 throw new Exception($"写入单个寄存器失败：{ex.Message}", ex);
@@ -97,7 +109,9 @@ namespace STaTool.plc {
         /// <param name="values">要写入的整数数组</param>
         public void WriteRegisters(int startAddress, int[] values) {
             try {
-                _client.WriteMultipleRegisters(startAddress, values);
+                lock (_syncRoot) {
+                    _client.WriteMultipleRegisters(startAddress, values);
+                }
             } catch (Exception ex) {
                 log.Warn($"写入多个寄存器失败：{ex.Message}", ex);
                 throw new Exception($"写入多个寄存器失败：{ex.Message}", ex);

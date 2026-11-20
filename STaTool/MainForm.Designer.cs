@@ -186,10 +186,11 @@ namespace STaTool {
             textBox_realtime_log.Multiline = true;
             textBox_realtime_log.Name = "textBox_realtime_log";
             textBox_realtime_log.ReadOnly = true;
-            textBox_realtime_log.ScrollBars = ScrollBars.Vertical;
+            textBox_realtime_log.ScrollBars = ScrollBars.Both;
             textBox_realtime_log.Size = new Size(748, 321);
             textBox_realtime_log.TabIndex = 0;
             textBox_realtime_log.TabStop = false;
+            textBox_realtime_log.WordWrap = false;
             // 
             // groupBox_storage_settings
             // 
@@ -624,12 +625,14 @@ namespace STaTool {
             // 
             AutoScaleDimensions = new SizeF(144F, 144F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(1655, 712);
+            ClientSize = new Size(1649, 712);
             Controls.Add(groupBox1);
             Controls.Add(groupBox_curve_settings);
             Controls.Add(groupBox_storage_settings);
             Controls.Add(groupBox_realtime_log);
             Controls.Add(groupBox_connection_info);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
             Name = "MainForm";
             StartPosition = FormStartPosition.CenterScreen;
             Text = "STa Tool";

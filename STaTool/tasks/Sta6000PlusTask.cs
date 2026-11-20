@@ -48,62 +48,68 @@ namespace STaTool.tasks {
         }
 
         private async void RunTask() {
-            await Task.Run(async () => {
-                log.Info($"Task is started...");
-                WidgetUtils.AppendMsg("正在连接仪器...");
+            try {
+                await Task.Run(async () => {
+                    log.Info($"Task is started...");
+                    WidgetUtils.AppendMsg("正在连接仪器...");
 
-                int count = 0;
-                while (isConnected) {
-                    if (socket == null || !socket.Connected || !IsSocketConnected()) {
-                        await OpenConnection();
-                        count = 0;
-                        await Task.Delay(RECEIVE_TIME_OUT);
-                        continue;
-                    }
-
-                    try {
-                        // Check and send command
-                        if (commands.TryDequeue(out string? currentCommand)) {
-                            socket.Send(Encoding.ASCII.GetBytes(currentCommand));
+                    int count = 0;
+                    while (isConnected) {
+                        if (socket == null || !socket.Connected || !IsSocketConnected()) {
+                            await OpenConnection();
+                            count = 0;
                             await Task.Delay(RECEIVE_TIME_OUT);
-                            count = 0;
+                            continue;
                         }
 
-                        // Receive data
-                        byte[] msgBytes = new byte[1024 * 1024];
-                        int msgLen = socket.Receive(new ArraySegment<byte>(msgBytes), SocketFlags.None);
-                        if (msgLen > 0) {
-                            string dataMessage = Encoding.ASCII.GetString(msgBytes, 0, msgLen);
-                            log.Info($"Receiving message: [{dataMessage}]");
+                        try {
+                            // Check and send command
+                            if (commands.TryDequeue(out string? currentCommand)) {
+                                socket.Send(Encoding.ASCII.GetBytes(currentCommand));
+                                await Task.Delay(RECEIVE_TIME_OUT);
+                                count = 0;
+                            }
 
-                            // Analyzing data asynchronously but don't wait for it
-                            _ = AnalyzeData(dataMessage);
-                            count = 0;
-                        }
-                    } catch {
-                        count++;
-                        if (count >= HEART_BEAT_COUNT) {
-                            // Add command: keep_alive_message
-                            commands.Enqueue(KEEP_ALIVE);
+                            // Receive data
+                            byte[] msgBytes = new byte[1024 * 1024];
+                            int msgLen = socket.Receive(new ArraySegment<byte>(msgBytes), SocketFlags.None);
+                            if (msgLen > 0) {
+                                string dataMessage = Encoding.ASCII.GetString(msgBytes, 0, msgLen);
+                                log.Info($"Receiving message: [{dataMessage}]");
+
+                                // Analyzing data asynchronously but don't wait for it
+                                _ = AnalyzeData(dataMessage);
+                                count = 0;
+                            }
+                        } catch {
+                            count++;
+                            if (count >= HEART_BEAT_COUNT) {
+                                // Add command: keep_alive_message
+                                commands.Enqueue(KEEP_ALIVE);
+                            }
                         }
                     }
-                }
 
-                WidgetUtils.AppendMsg("正在断开连接...");
-                log.Info($"Task is stopped...");
+                    WidgetUtils.AppendMsg("正在断开连接...");
+                    log.Info($"Task is stopped...");
 
-                await Task.Delay(RECEIVE_TIME_OUT);
-                try {
-                    // Send communication stop
-                    socket?.Send(Encoding.ASCII.GetBytes(COMMUNICATION_STOP));
-                } catch (Exception ex) { // 捕获异常并赋值给变量 ex
-                    log.Info($"Send 'communication stop' fails. Error: {ex.Message}, Type: {ex.GetType().Name}");
-                } finally {
-                    socket?.Close();
-                    socket = null;
-                }
-                WidgetUtils.AppendMsg("连接已断开...");
-            });
+                    await Task.Delay(RECEIVE_TIME_OUT);
+                    try {
+                        // Send communication stop
+                        socket?.Send(Encoding.ASCII.GetBytes(COMMUNICATION_STOP));
+                    } catch (Exception ex) { // 捕获异常并赋值给变量 ex
+                        log.Info($"Send 'communication stop' fails. Error: {ex.Message}, Type: {ex.GetType().Name}");
+                    } finally {
+                        socket?.Close();
+                        socket = null;
+                    }
+                    WidgetUtils.AppendMsg("连接已断开...");
+                });
+            } catch (Exception ex) {
+                // async void 中未捕获的异常会直接结束进程，这里兜底并记录日志
+                log.Error($"仪器通信任务异常退出: {ex.Message}", ex);
+                WidgetUtils.AppendMsg("仪器通信任务异常退出，请重新连接。");
+            }
         }
 
         private async Task AnalyzeData(string dataMessage) {
@@ -241,7 +247,7 @@ namespace STaTool.tasks {
                 if (socket != null) {
                     isAlive = !(socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0);
                 }
-            } catch (SocketException e) {
+            } catch (Exception e) {
                 log.Warn($"Connection of socket is lost. Error: {e}");
             }
 

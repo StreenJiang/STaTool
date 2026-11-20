@@ -13,9 +13,7 @@ namespace STaTool.utils {
         public Queue<int> PlcPort { get; set; } = new Queue<int>();
         public int PlcFlagPos { get; set; } = 0;
         public int PlcHeartBeatPos { get; set; } = 0;
-        public int RepeatTimes { get; set; } = 0;
-        public int ClickInterval { get; set; } = 0;
-        public int CheckInterval { get; set; } = 0;
+        public int CheckInterval { get; set; } = 500;
         public string StoragePath { get; set; } = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Tightening data");
         public string CurveStoragePath { get; set; } = "";
         public bool AutoStartup { get; set; } = false;

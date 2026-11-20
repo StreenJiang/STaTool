@@ -156,21 +156,35 @@ namespace STaTool {
         protected override void OnShown(EventArgs e) {
             base.OnShown(e);
 
-            // 按 DPI 缩放后窗口可能比屏幕还宽（高度却放得下）。若不处理，
-            // 下面的 MinimumSize 会把窗口锁在超屏宽度上，右侧控件（如“浏览”按钮）
-            // 会一直留在屏幕外且无法缩窄找回。这里先收敛到工作区内并重新居中。
-            Rectangle workingArea = Screen.FromControl(this).WorkingArea;
-            if (Width > workingArea.Width || Height > workingArea.Height) {
-                Size = new Size(
-                    Math.Min(Width, workingArea.Width),
-                    Math.Min(Height, workingArea.Height));
-                Location = new Point(
-                    workingArea.Left + (workingArea.Width - Width) / 2,
-                    workingArea.Top + (workingArea.Height - Height) / 2);
+            // 窗口最小尺寸以“所有控件刚好放下”为准，控件自身尺寸不变。
+            // 不再按桌面宽度收缩窗口，否则小分辨率下右侧控件会被裁掉。
+            Size required = GetRequiredWindowSize();
+            MinimumSize = required;
+
+            if (Width < required.Width || Height < required.Height) {
+                Size = new Size(Math.Max(Width, required.Width), Math.Max(Height, required.Height));
             }
 
-            // 以当前（已按 DPI 缩放并对屏幕收缩后的）尺寸作为最小尺寸，避免缩小后控件重叠
-            MinimumSize = Size;
+            // 窗口比屏幕还大时靠左上对齐，保证左侧和顶部控件可见
+            Rectangle workingArea = Screen.FromControl(this).WorkingArea;
+            Location = new Point(
+                Math.Max(workingArea.Left, Math.Min(Left, workingArea.Right - Width)),
+                Math.Max(workingArea.Top, Math.Min(Top, workingArea.Bottom - Height)));
+        }
+
+        /// <summary>
+        /// 按当前（已按 DPI 缩放后的）控件布局计算能完整放下所有控件所需的窗口尺寸。
+        /// </summary>
+        private Size GetRequiredWindowSize() {
+            int contentWidth = 0;
+            int contentHeight = 0;
+            foreach (Control control in Controls) {
+                contentWidth = Math.Max(contentWidth, control.Right + control.Margin.Right);
+                contentHeight = Math.Max(contentHeight, control.Bottom + control.Margin.Bottom);
+            }
+
+            Size border = new Size(Width - ClientSize.Width, Height - ClientSize.Height);
+            return new Size(contentWidth + border.Width, contentHeight + border.Height);
         }
 
         private void ComboBox_Ip_SelectedIndexChanged(object? sender, EventArgs e) {
@@ -277,7 +291,9 @@ namespace STaTool {
         }
 
         private void ButtonDisConnect_Click(object? sender, EventArgs e) {
-            sta6000PlusTask.IsConnected = false;
+            if (sta6000PlusTask != null) {
+                sta6000PlusTask.IsConnected = false;
+            }
             connecting = false;
 
             button_disconnect.Enabled = false;
@@ -404,10 +420,22 @@ namespace STaTool {
                 return;
             }
 
+            if (!int.TryParse(flagPosStr, out int flagPos)) {
+                WidgetUtils.SetError(textBox_plc_flag_pos, "请输入正确的标识位");
+                return;
+            } else {
+                WidgetUtils.SetError(textBox_plc_flag_pos, "");
+            }
+
+            if (!int.TryParse(heartbeatPosStr, out int heartbeatPos)) {
+                WidgetUtils.SetError(textBox_plc_heartbeat_pos, "请输入正确的心跳位");
+                return;
+            } else {
+                WidgetUtils.SetError(textBox_plc_heartbeat_pos, "");
+            }
+
             var ip = plcIpTemp.ToString();
             var port = int.Parse(plcPortTemp.ToString());
-            var flagPos = int.Parse(flagPosStr);
-            var heartbeatPos = int.Parse(heartbeatPosStr);
 
             // --- 修正逻辑：移动当前PLC IP和端口到队列首位 ---
             var plcIpList = new List<string>(config.PlcIp);
@@ -452,6 +480,10 @@ namespace STaTool {
             };
 
             var imageButtonClickerToolForm = new ImageButtonClickerToolForm(this, buttons, fetchConfig, () => {
+                if (IsDisposed || Disposing) {
+                    return;
+                }
+
                 fetchingCurveData = false;
 
                 SetFetchControlsEnabled(true);

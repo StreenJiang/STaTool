@@ -24,7 +24,11 @@ namespace STaTool.utils {
         private int _plcPort;
         private string _curveStoragePath;
         private volatile bool _plcFlagDetected = false;
+        private volatile bool _roundInProgress = false;
+        private volatile bool _waitFlagClear = false;
+        private int _roundNumber = 0;
         private const int _checkDelay = 500;
+        private const int _stepDelay = 500;
         private const int _updateDoubleClickGap = 500;
         private const int _curveFileCheckAttempts = 10;
         private const int _curveFileCheckDelay = 100;
@@ -34,6 +38,7 @@ namespace STaTool.utils {
         /// 单个步骤的点击与校验行为。
         /// </summary>
         private sealed class StepDefinition {
+            public string Name { get; init; } = "";
             public ClickVerifyMode VerifyMode { get; init; }
             public int? AppearStepIndex { get; init; }
             public int ClickCount { get; init; } = 1;
@@ -46,13 +51,13 @@ namespace STaTool.utils {
         /// 按钮顺序与 MainForm.ButtonStartFetch_Click 中构造的按钮列表一致。
         /// </summary>
         private static readonly StepDefinition[] _steps = {
-            new() { ClickCount = 2 },                                             // 更新：不校验，点两次
-            new() { VerifyMode = ClickVerifyMode.Disappear, ClickBelow = true },  // 曲线表头：弹出新界面后按钮不可见
-            new() { VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 3 },   // 导出：等待 BLM 按钮出现
-            new() { VerifyMode = ClickVerifyMode.Disappear },                     // BLM：被弹窗挡住
-            new() { VerifyMode = ClickVerifyMode.Disappear, IsSaveStep = true },  // 保存
-            new() { VerifyMode = ClickVerifyMode.Disappear },                     // 确认
-            new() { VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 0 },   // 关闭：等待更新按钮重新出现
+            new() { Name = "更新", ClickCount = 2 },                                             // 不校验，点两次
+            new() { Name = "曲线表头", VerifyMode = ClickVerifyMode.Disappear, ClickBelow = true },  // 弹出新界面后按钮不可见
+            new() { Name = "导出到crv", VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 3 },  // 等待 BLM 按钮出现
+            new() { Name = "BLM Curve", VerifyMode = ClickVerifyMode.Disappear },                    // 被弹窗挡住
+            new() { Name = "保存", VerifyMode = ClickVerifyMode.Disappear, IsSaveStep = true },      // 保存
+            new() { Name = "确认", VerifyMode = ClickVerifyMode.Disappear },                         // 确认
+            new() { Name = "关闭", VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 0 },       // 等待更新按钮重新出现
         };
 
         public ImageButtonClickerToolForm(MainForm mainForm,
@@ -63,7 +68,12 @@ namespace STaTool.utils {
             _mainForm = mainForm;
 
             _proc = HookCallback;
-            _hookID = SetHook(_proc);
+            try {
+                _hookID = SetHook(_proc);
+            } catch (Exception ex) {
+                _hookID = IntPtr.Zero;
+                log.Warn($"安装全局键盘钩子失败，F10 停止功能不可用: {ex.Message}", ex);
+            }
 
             InitializeComponent();
 
@@ -73,12 +83,12 @@ namespace STaTool.utils {
                 workingArea.Bottom - Height
             );
             Config config = FileUtil.LoadConfig();
-            if (config.RepeatTimes != 0) {
-                textBox_repeat_times.Text = config.RepeatTimes.ToString();
+            if (config.CheckInterval != 0) {
+                textBox_check_interval.Text = config.CheckInterval.ToString();
             }
-            if (config.ClickInterval != 0) {
-                textBox_click_interval.Text = config.ClickInterval.ToString();
-            }
+
+            // 浮窗日志与主界面日志同步显示
+            WidgetUtils.FloatingLogBox = textBox_tool_log;
 
             _imageButtons = imageButtons;
             _plcIp = fetchConfig.PlcIp;
@@ -109,19 +119,24 @@ namespace STaTool.utils {
         }
 
         protected override void OnHandleDestroyed(EventArgs e) {
-            _resetControls();
+            try {
+                _resetControls();
+            } catch (Exception ex) {
+                log.Warn($"恢复主界面控件失败: {ex.Message}", ex);
+            }
             StopFetch();
             base.OnHandleDestroyed(e);
         }
 
         private void ButtonStartFetch_Click(object? sender, EventArgs e) {
-            string repeatTimesStr = textBox_repeat_times.Text;
-            string clickIntervalStr = textBox_click_interval.Text;
             string checkIntervalStr = textBox_check_interval.Text;
-            //string checkIntervalStr = text
-            if (string.IsNullOrWhiteSpace(repeatTimesStr) || string.IsNullOrWhiteSpace(clickIntervalStr)
-                || string.IsNullOrWhiteSpace(checkIntervalStr)) {
+            if (string.IsNullOrWhiteSpace(checkIntervalStr)) {
                 WidgetUtils.ShowWarningPopUp("请填入所有必须信息！");
+                return;
+            }
+
+            if (!int.TryParse(checkIntervalStr, out int checkInterval) || checkInterval <= 0) {
+                WidgetUtils.ShowWarningPopUp("标识检查间隔必须是正整数！");
                 return;
             }
 
@@ -136,16 +151,15 @@ namespace STaTool.utils {
                 return;
             }
 
-            int repeatTimes = int.Parse(repeatTimesStr);
-            int clickInterval = int.Parse(clickIntervalStr);
-            int checkInterval = int.Parse(checkIntervalStr);
-
             Config config = FileUtil.LoadConfig();
 
             _cts = new CancellationTokenSource();
             CancellationToken token = _cts.Token;
 
-            ActionsBeforeStarting(repeatTimes, clickInterval, checkInterval, config);
+            ActionsBeforeStarting(checkInterval, config);
+
+            WidgetUtils.AppendMsg(
+                $"抓取配置：PLC {_plcIp}:{_plcPort}，标识检查间隔 {checkInterval}ms，曲线目录 {_curveStoragePath}");
 
             Task.Run(async () => {
                 WidgetUtils.AppendMsg("开始自动抓取曲线数据...");
@@ -160,78 +174,117 @@ namespace STaTool.utils {
                 }
 
                 try {
-                    // 启动 PLC 轮询服务
+                    // 启动 PLC 轮询服务（心跳与标识检测）
                     _ = plcService.StartPollingAsync(
                         checkInterval,
                         config.PlcFlagPos,
                         config.PlcHeartBeatPos,
                         flag => {
-                            _plcFlagDetected = flag;
-                            if (flag) {
+                            if (!flag) {
+                                _plcFlagDetected = false;
+                                _waitFlagClear = false;
+                                return;
+                            }
+
+                            // 抓取进行中、或上一轮结果写入后还没看到 PLC 清零，均不接受新指令
+                            if (!_roundInProgress && !_waitFlagClear) {
+                                _plcFlagDetected = true;
                                 WidgetUtils.AppendMsg("收到PLC抓取曲线指令，正在进行曲线抓取...");
                             }
                         },
                         token);
+                    WidgetUtils.AppendMsg("PLC 轮询已启动，等待抓取指令...");
 
-                    // 主循环
+                    // 主循环：单轮失败只中止本轮，继续等待下一条 PLC 指令，保持心跳
                     while (!token.IsCancellationRequested) {
-                        if (_plcFlagDetected) {
-                            bool roundSucceeded = true;
-                            int count = 0;
+                        try {
+                            if (_plcFlagDetected) {
+                                // 先消费标志位，避免本轮结束后重复触发
+                                _plcFlagDetected = false;
+                                _roundInProgress = true;
+                                bool flagWriteOk = true;
 
-                            while (count < repeatTimes && !token.IsCancellationRequested) {
-                                roundSucceeded = await RunRoundAsync(clicker, clickInterval, config.EnableSaveDialogNavigation, token);
-                                if (roundSucceeded) {
-                                    count++;
-                                    WidgetUtils.AppendMsg($"第 {count} 次曲线抓取完毕，结果：抓取成功");
+                                try {
+                                    bool roundSucceeded = await RunRoundAsync(
+                                        clicker, config.EnableSaveDialogNavigation, token);
+
+                                    if (roundSucceeded) {
+                                        // 重置 PLC 标志位
+                                        flagWriteOk = TrySetFlag(fx5UModbusClient, config.PlcFlagPos, false);
+                                        WidgetUtils.AppendMsg("曲线抓取完成。已重置PLC标识。");
+                                    } else {
+                                        // 向 PLC 报错，跳过本轮
+                                        flagWriteOk = TrySetFlag(fx5UModbusClient, config.PlcFlagPos, true);
+                                        WidgetUtils.AppendMsg("本轮曲线抓取失败，已跳过本轮抓取。");
+                                    }
+                                } catch (OperationCanceledException) {
+                                    throw;
+                                } catch (Exception ex) {
+                                    // 单轮异常不能结束整个抓取流程，否则 PLC 心跳会丢失
+                                    log.Error($"本轮曲线抓取发生异常，已跳过本轮: {ex.Message}", ex);
+                                    WidgetUtils.AppendMsg($"本轮曲线抓取发生异常，已跳过本轮: {ex.Message}");
+                                    WidgetUtils.ShowErrorPopUp(
+                                        $"本轮曲线抓取发生异常，已跳过本轮！\n\n{ex.Message}");
+                                    flagWriteOk = TrySetFlag(fx5UModbusClient, config.PlcFlagPos, true);
+                                } finally {
+                                    _roundInProgress = false;
+                                    // 写成功时等 PLC 清零后再接受下一条指令；写失败则不等待，避免收不到指令
+                                    _waitFlagClear = flagWriteOk;
                                 }
-                                break;
                             }
-
-                            if (roundSucceeded) {
-                                // 重置 PLC 标志位
-                                SetValueByResult(fx5UModbusClient, config.PlcFlagPos, false);
-                                WidgetUtils.AppendMsg("曲线抓取完成。已重置PLC标识。");
-                            } else {
-                                // 向 PLC 报错，跳过本轮
-                                SetValueByResult(fx5UModbusClient, config.PlcFlagPos, true);
-                                WidgetUtils.AppendMsg("本轮曲线抓取失败，已跳过本轮抓取。");
-                            }
+                        } catch (OperationCanceledException) {
+                            break;
+                        } catch (Exception ex) {
+                            // 单轮异常不能结束整个抓取流程，否则 PLC 心跳会丢失
+                            log.Error($"本轮曲线抓取发生异常，已跳过本轮: {ex.Message}", ex);
+                            WidgetUtils.AppendMsg($"本轮曲线抓取发生异常，已跳过本轮: {ex.Message}");
+                            WidgetUtils.ShowErrorPopUp(
+                                $"本轮曲线抓取发生异常，已跳过本轮！\n\n{ex.Message}");
+                            TrySetFlag(fx5UModbusClient, config.PlcFlagPos, true);
                         }
 
                         await Task.Delay(_checkDelay, token);
                     }
-                } catch (TaskCanceledException) {
+                } catch (OperationCanceledException) {
                     WidgetUtils.AppendMsg("曲线抓取已取消。");
                 } catch (Exception ex) {
                     log.Error($"曲线抓取过程中发生异常: {ex.Message}", ex);
                     WidgetUtils.AppendMsg($"发生错误: {ex.Message}");
-                    SetValueByResult(fx5UModbusClient, config.PlcFlagPos, true);
                 } finally {
                     // 确保资源释放
-                    fx5UModbusClient.Disconnect();
-                    WidgetUtils.AppendMsg("PLC连接已断开...");
+                    try {
+                        fx5UModbusClient.Disconnect();
+                        WidgetUtils.AppendMsg("PLC连接已断开...");
+                    } catch (Exception ex) {
+                        log.Warn($"断开PLC连接失败: {ex.Message}", ex);
+                    }
 
                     ActionsAfterStopping();
                 }
-            }, token); // 将 token 传递到最外层的 Task.Run
+            }, CancellationToken.None);
         }
 
         /// <summary>
         /// 执行一轮按钮点击流程。任一环节失败会弹窗并返回 false。
         /// </summary>
-        private async Task<bool> RunRoundAsync(ImageRecognitionClicker clicker, int clickInterval,
+        private async Task<bool> RunRoundAsync(ImageRecognitionClicker clicker,
                                                bool enableSaveDialogNavigation, CancellationToken token) {
             DateTime roundStart = DateTime.Now;
+            _roundNumber++;
+            Stopwatch roundWatch = Stopwatch.StartNew();
+            WidgetUtils.AppendMsg($"========== 第 {_roundNumber} 轮曲线抓取开始 ==========");
 
             for (int i = 0; i < _imageButtons.Count; i++) {
                 token.ThrowIfCancellationRequested();
                 StepDefinition step = _steps[i];
+                WidgetUtils.AppendMsg($"── 步骤 {i + 1}/{_imageButtons.Count}：{step.Name}");
 
                 // 点击"保存"前一步：先把另存为对话框导航到配置目录，再删除旧曲线文件
                 if (step.IsSaveStep && !string.IsNullOrEmpty(_curveStoragePath)) {
                     if (enableSaveDialogNavigation) {
                         clicker.NavigateSaveDialogTo(_curveStoragePath);
+                    } else {
+                        WidgetUtils.AppendMsg("    已关闭另存为路径导航，跳过该步骤");
                     }
 
                     foreach (var file in _curveFiles) {
@@ -242,15 +295,20 @@ namespace STaTool.utils {
                                 if (File.Exists(filePath)) {
                                     throw new IOException("文件删除后仍然存在");
                                 }
-                                WidgetUtils.AppendMsg($"已删除曲线文件: {file}");
+                                WidgetUtils.AppendMsg($"    已删除旧曲线文件：{file}");
+                            } else {
+                                WidgetUtils.AppendMsg($"    旧曲线文件不存在：{file}");
                             }
                         } catch (Exception ex) {
                             log.Warn($"删除曲线文件失败: {filePath}", ex);
+                            WidgetUtils.AppendMsg($"    删除曲线文件失败：{filePath}，{ex.Message}");
                             WidgetUtils.ShowWarningPopUp(
                                 $"曲线文件被占用，无法删除！\n\n" +
                                 $"文件: {file}\n" +
                                 $"路径: {_curveStoragePath}\n\n" +
                                 $"请手动关闭占用该文件的程序后重试。");
+                            WidgetUtils.AppendMsg(
+                                $"========== 第 {_roundNumber} 轮曲线抓取失败（耗时 {roundWatch.ElapsedMilliseconds}ms）==========");
                             return false;
                         }
                     }
@@ -261,53 +319,83 @@ namespace STaTool.utils {
                     ? FileUtil.GetImagePath(_imageButtons[appearIndex])
                     : null;
 
-                if (!await clicker.ClickButtonByImage(btnImg, step.VerifyMode, appearImg,
-                                                      clickBelow: step.ClickBelow)) {
+                WidgetUtils.AppendMsg($"    模板图片：{Path.GetFileName(btnImg)}"
+                    + (step.ClickBelow ? "（点击模板下方）" : ""));
+                WidgetUtils.AppendMsg($"    校验方式：{DescribeVerify(step, appearImg)}；点击次数：{step.ClickCount}");
+
+                Stopwatch stepWatch = Stopwatch.StartNew();
+                bool clicked = await clicker.ClickButtonByImage(btnImg, step.VerifyMode, appearImg,
+                                                                clickBelow: step.ClickBelow);
+                stepWatch.Stop();
+
+                if (!clicked) {
                     log.Warn($"按钮点击失败: {_imageButtons[i]}, 图片: {btnImg}");
+                    WidgetUtils.AppendMsg(
+                        $"    步骤 {i + 1} 失败：{step.Name}，耗时 {stepWatch.ElapsedMilliseconds}ms");
                     WidgetUtils.ShowErrorPopUp(
                         $"按钮操作失败，已中止本轮抓取！\n\n" +
                         $"按钮: {_imageButtons[i]}\n" +
                         $"图片: {btnImg}\n\n" +
                         $"请检查界面状态后重新触发。");
+                    WidgetUtils.AppendMsg(
+                        $"════ 第 {_roundNumber} 轮曲线抓取失败（耗时 {roundWatch.ElapsedMilliseconds}ms）════");
                     return false;
                 }
 
+                WidgetUtils.AppendMsg(
+                    $"    步骤 {i + 1} 完成：{step.Name}，耗时 {stepWatch.ElapsedMilliseconds}ms");
+
                 // 部分步骤点两次保险（当前仅更新）；第二次点击失败只记日志，不中止本轮
                 if (step.ClickCount > 1) {
+                    WidgetUtils.AppendMsg($"    执行第 2 次点击（间隔 {step.ClickGap}ms）");
                     await Task.Delay(step.ClickGap, token);
                     if (!await clicker.ClickButtonByImage(btnImg, ClickVerifyMode.None)) {
                         log.Warn($"按钮第二次点击失败: {_imageButtons[i]}, 图片: {btnImg}");
+                        WidgetUtils.AppendMsg("    第 2 次点击失败（仅记录，不中止本轮）");
                     }
                 }
 
-                await Task.Delay(clickInterval, token);
+                // 本步骤校验通过后固定等待 500ms，再执行下一步，给界面留出容错时间
+                WidgetUtils.AppendMsg($"    等待 {_stepDelay}ms 后执行下一步");
+                await Task.Delay(_stepDelay, token);
             }
 
             // 全部按钮点击完成后校验：配置目录中的曲线文件必须已在本轮被重新写入
             if (!string.IsNullOrEmpty(_curveStoragePath)
                 && !await WaitForCurveFileSaved(_curveStoragePath, roundStart)) {
                 log.Warn($"保存后未在配置目录中发现新的曲线文件: {_curveStoragePath}");
+                WidgetUtils.AppendMsg($"    保存校验失败：{_curveStoragePath} 下未发现本轮写入的曲线文件");
                 WidgetUtils.ShowErrorPopUp(
                     $"保存失败：配置目录中未发现新的曲线文件！\n\n" +
                     $"路径: {_curveStoragePath}\n\n" +
                     $"请检查「另存为」对话框中的路径是否正确。");
+                WidgetUtils.AppendMsg(
+                    $"════ 第 {_roundNumber} 轮曲线抓取失败（耗时 {roundWatch.ElapsedMilliseconds}ms）════");
                 return false;
             }
 
+            roundWatch.Stop();
+            WidgetUtils.AppendMsg(
+                $"========== 第 {_roundNumber} 轮曲线抓取成功，总耗时 {roundWatch.ElapsedMilliseconds}ms ==========");
             return true;
         }
 
-        private void ActionsBeforeStarting(int repeatTimes, int clickInterval, int checkInterval, Config config) {
+        /// <summary>
+        /// 将步骤的校验方式转成日志可读文本。
+        /// </summary>
+        private static string DescribeVerify(StepDefinition step, string? appearImg) => step.VerifyMode switch {
+            ClickVerifyMode.Disappear => "点击后等待按钮图片消失",
+            ClickVerifyMode.Appear => $"点击后等待「{Path.GetFileNameWithoutExtension(appearImg ?? string.Empty)}」图片出现",
+            _ => "不校验",
+        };
+
+        private void ActionsBeforeStarting(int checkInterval, Config config) {
             // Update config
-            config.RepeatTimes = repeatTimes;
-            config.ClickInterval = clickInterval;
             config.CheckInterval = checkInterval;
             FileUtil.SaveConfig(config);
 
             button_start_fetch.Enabled = false;
             button_stop_fetch.Enabled = true;
-            textBox_repeat_times.Enabled = false;
-            textBox_click_interval.Enabled = false;
             textBox_check_interval.Enabled = false;
 
             fetchingCurveData = true;
@@ -325,6 +413,20 @@ namespace STaTool.utils {
         }
 
         /// <summary>
+        /// 写入抓取结果失败时只记录日志，不影响后续轮询（否则心跳会停止）。
+        /// </summary>
+        private bool TrySetFlag(Fx5uModbusClient client, int pos, bool failed) {
+            try {
+                SetValueByResult(client, pos, failed);
+                return true;
+            } catch (Exception ex) {
+                log.Warn($"向PLC写入抓取结果失败: {ex.Message}", ex);
+                WidgetUtils.AppendMsg($"向PLC写入抓取结果失败: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
         /// 轮询检查配置目录中的曲线文件是否已在本轮被重新写入（最多等待约 1 秒）。
         /// </summary>
         private async Task<bool> WaitForCurveFileSaved(string storagePath, DateTime roundStart) {
@@ -333,6 +435,8 @@ namespace STaTool.utils {
                     foreach (var file in _curveFiles) {
                         string filePath = Path.Combine(storagePath, file);
                         if (File.Exists(filePath) && File.GetLastWriteTime(filePath) >= roundStart) {
+                            WidgetUtils.AppendMsg(
+                                $"    保存校验通过：{file}（写入时间 {File.GetLastWriteTime(filePath):HH:mm:ss}）");
                             return true;
                         }
                     }
@@ -357,22 +461,45 @@ namespace STaTool.utils {
         }
 
         private void ActionsAfterStopping() {
-            fetchingCurveData = false;
+            if (IsDisposed || Disposing) {
+                return;
+            }
 
-            button_start_fetch.Enabled = true;
-            button_stop_fetch.Enabled = false;
-            textBox_repeat_times.Enabled = true;
-            textBox_click_interval.Enabled = true;
-            textBox_check_interval.Enabled = true;
+            if (InvokeRequired) {
+                try {
+                    BeginInvoke(new Action(ActionsAfterStopping));
+                } catch (InvalidOperationException) {
+                    // 窗口正在销毁，忽略
+                }
+                return;
+            }
 
-            // Normalize MainForm
-            _mainForm.WindowState = FormWindowState.Normal;
+            try {
+                fetchingCurveData = false;
+
+                button_start_fetch.Enabled = true;
+                button_stop_fetch.Enabled = false;
+                textBox_check_interval.Enabled = true;
+
+                // Normalize MainForm
+                if (_mainForm != null && !_mainForm.IsDisposed) {
+                    _mainForm.WindowState = FormWindowState.Normal;
+                }
+            } catch (ObjectDisposedException) {
+                // 窗口已销毁，忽略
+            } catch (InvalidOperationException) {
+                // 窗口正在销毁，忽略
+            }
         }
 
         // 设置钩子
         private IntPtr SetHook(LowLevelKeyboardProc proc) {
             using (Process curProcess = Process.GetCurrentProcess())
-            using (ProcessModule curModule = curProcess.MainModule) {
+            using (ProcessModule? curModule = curProcess.MainModule) {
+                if (curModule == null) {
+                    return IntPtr.Zero;
+                }
+
                 return SetWindowsHookEx(WH_KEYBOARD_LL, proc,
                     GetModuleHandle(curModule.ModuleName), 0);
             }
@@ -380,7 +507,15 @@ namespace STaTool.utils {
 
         // 卸载钩子
         protected override void OnFormClosed(FormClosedEventArgs e) {
-            UnhookWindowsHookEx(_hookID);
+            if (_hookID != IntPtr.Zero) {
+                UnhookWindowsHookEx(_hookID);
+                _hookID = IntPtr.Zero;
+            }
+
+            if (WidgetUtils.FloatingLogBox == textBox_tool_log) {
+                WidgetUtils.FloatingLogBox = null;
+            }
+
             base.OnFormClosed(e);
         }
 

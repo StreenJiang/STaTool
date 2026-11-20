@@ -10,8 +10,12 @@ namespace STaTool.utils {
         private static string IMAGE_DIRECTORY = Path.Combine(basePath, "Button Images");
 
         public static void SaveConfig(Config config) {
-            string configJson = JsonConvert.SerializeObject(config);
-            File.WriteAllText(CONFIG_FILE_PATH, configJson);
+            try {
+                string configJson = JsonConvert.SerializeObject(config);
+                File.WriteAllText(CONFIG_FILE_PATH, configJson);
+            } catch (Exception ex) {
+                log.Error($"保存配置失败: {ex.Message}", ex);
+            }
         }
 
         public static bool ImageExists(string imageName) {
@@ -49,12 +53,18 @@ namespace STaTool.utils {
         }
 
         public static Config LoadConfig() {
-            if (!File.Exists(CONFIG_FILE_PATH)) {
+            try {
+                if (!File.Exists(CONFIG_FILE_PATH)) {
+                    return new Config();
+                }
+
+                string configJson = File.ReadAllText(CONFIG_FILE_PATH);
+                return JsonConvert.DeserializeObject<Config>(configJson) ?? new Config();
+            } catch (Exception ex) {
+                // 配置文件损坏或被占用时退回默认配置，避免启动即崩溃
+                log.Error($"读取配置失败，使用默认配置: {ex.Message}", ex);
                 return new Config();
             }
-
-            string configJson = File.ReadAllText(CONFIG_FILE_PATH);
-            return JsonConvert.DeserializeObject<Config>(configJson) ?? new Config();
         }
 
         public static bool IsPathValid(string path) {

@@ -25,6 +25,7 @@ namespace STaTool.utils {
         private const int RETRY_DELAY = 100;
         private const int LOCATE_RETRIES = 3;
         private const int VERIFY_TIMEOUT = 2000;
+        private const int STEP_DELAY = 500;
 
         public bool InitOk { get; set; } = true;
 
@@ -70,7 +71,8 @@ namespace STaTool.utils {
                                             double threshold, bool clickBelow) {
             return PollUntil(
                 () => FindTemplate(templateMat, templateImagePath, threshold, clickBelow) == null,
-                $"Button [{templateImagePath}] is still visible after {VERIFY_TIMEOUT}ms.");
+                "校验通过：按钮图片已消失",
+                $"校验超时：按钮图片在 {VERIFY_TIMEOUT}ms 内仍未消失");
         }
 
         /// <summary>
@@ -89,21 +91,24 @@ namespace STaTool.utils {
 
             return await PollUntil(
                 () => FindTemplate(appearMat, appearImagePath, threshold, clickBelow: false) != null,
-                $"Expected image [{appearImagePath}] did not appear within {VERIFY_TIMEOUT}ms.");
+                $"校验通过：目标图片「{Path.GetFileName(appearImagePath)}」已出现",
+                $"校验超时：目标图片「{Path.GetFileName(appearImagePath)}」在 {VERIFY_TIMEOUT}ms 内未出现");
         }
 
         /// <summary>
         /// 按 100ms 间隔轮询，直到条件成立；超时记录日志并返回 false。
         /// </summary>
-        private async Task<bool> PollUntil(Func<bool> condition, string timeoutMessage) {
+        private async Task<bool> PollUntil(Func<bool> condition, string successMessage, string timeoutMessage) {
             for (int waited = 0; waited <= VERIFY_TIMEOUT; waited += RETRY_DELAY) {
                 if (condition()) {
+                    WidgetUtils.AppendMsg($"    {successMessage}");
                     return true;
                 }
                 await Task.Delay(RETRY_DELAY);
             }
 
             log.Warn(timeoutMessage);
+            WidgetUtils.AppendMsg($"    {timeoutMessage}");
             return false;
         }
 
@@ -112,18 +117,26 @@ namespace STaTool.utils {
         /// </summary>
         /// <param name="directoryPath">目标目录路径</param>
         public void NavigateSaveDialogTo(string directoryPath) {
+            WidgetUtils.AppendMsg($"    另存为路径导航：目标目录 {directoryPath}");
+
             // 1. 聚焦顶部地址栏
             _inputSimulator.Keyboard.ModifiedKeyStroke(VirtualKeyCode.CONTROL, VirtualKeyCode.VK_L);
-            _inputSimulator.Keyboard.Sleep(150);
+            _inputSimulator.Keyboard.Sleep(STEP_DELAY);
+            WidgetUtils.AppendMsg($"    Ctrl+L 聚焦地址栏，等待 {STEP_DELAY}ms");
 
             // 2. 全选并输入目录路径（路径可能含中文，使用 Unicode 输入）
             _inputSimulator.Keyboard.ModifiedKeyStroke(VirtualKeyCode.CONTROL, VirtualKeyCode.VK_A);
+            _inputSimulator.Keyboard.Sleep(STEP_DELAY);
+            WidgetUtils.AppendMsg($"    Ctrl+A 全选，等待 {STEP_DELAY}ms");
+
             GlobalInputSimulator.SendUnicodeText(directoryPath);
-            _inputSimulator.Keyboard.Sleep(150);
+            WidgetUtils.AppendMsg($"    已输入路径，等待 {STEP_DELAY}ms");
+            _inputSimulator.Keyboard.Sleep(STEP_DELAY);
 
             // 3. 回车导航到该目录
             _inputSimulator.Keyboard.KeyPress(VirtualKeyCode.RETURN);
-            _inputSimulator.Keyboard.Sleep(300);
+            WidgetUtils.AppendMsg($"    回车确认路径，等待 {STEP_DELAY}ms");
+            _inputSimulator.Keyboard.Sleep(STEP_DELAY);
         }
 
         /// <summary>
@@ -134,6 +147,7 @@ namespace STaTool.utils {
             if (templateImage.Empty()) {
                 templateImage.Dispose();
                 log.Warn($"Cannot load image template, template [{templateImagePath}] is null.");
+                WidgetUtils.AppendMsg($"无法加载模板图片：{templateImagePath}");
                 return null;
             }
 
@@ -155,6 +169,7 @@ namespace STaTool.utils {
                 var point = FindTemplate(templateMat, templateImagePath, threshold, clickBelow);
                 if (point.HasValue) {
                     ClickAt(point.Value.X, point.Value.Y);
+                    WidgetUtils.AppendMsg($"    已点击坐标 ({point.Value.X}, {point.Value.Y})");
                     return true;
                 }
 
@@ -164,6 +179,7 @@ namespace STaTool.utils {
             }
 
             log.Warn($"Cannot find matched button with image template [{templateImagePath}] after {LOCATE_RETRIES} attempts.");
+            WidgetUtils.AppendMsg($"    定位失败：连续 {LOCATE_RETRIES} 次未找到按钮模板");
             return false;
         }
 
@@ -212,7 +228,7 @@ namespace STaTool.utils {
         /// </summary>
         private Mat BitmapToMat(Bitmap bitmap) {
             // 确保转换为 32bppArgb 格式
-            var convertedBitmap = new Bitmap(bitmap.Width, bitmap.Height, PixelFormat.Format32bppArgb);
+            using var convertedBitmap = new Bitmap(bitmap.Width, bitmap.Height, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(convertedBitmap)) {
                 g.DrawImage(bitmap, 0, 0);
             }
@@ -223,10 +239,13 @@ namespace STaTool.utils {
                 PixelFormat.Format32bppArgb);
 
             try {
-                return Mat.FromPixelData(convertedBitmap.Height, convertedBitmap.Width,
+                // FromPixelData 只包装指针、不复制像素。必须 Clone 到 OpenCV 管理的内存，
+                // 否则 UnlockBits / 位图被回收后 Mat 仍指向已释放内存，模板匹配时会导致进程闪退。
+                using var wrapped = Mat.FromPixelData(convertedBitmap.Height, convertedBitmap.Width,
                         MatType.CV_8UC4,
                         bitmapData.Scan0,
                         bitmapData.Stride);
+                return wrapped.Clone();
             } finally {
                 convertedBitmap.UnlockBits(bitmapData);
             }
