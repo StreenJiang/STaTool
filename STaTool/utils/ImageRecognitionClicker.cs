@@ -227,27 +227,22 @@ namespace STaTool.utils {
         /// 将Bitmap转换为Mat
         /// </summary>
         private Mat BitmapToMat(Bitmap bitmap) {
-            // 确保转换为 32bppArgb 格式
-            using var convertedBitmap = new Bitmap(bitmap.Width, bitmap.Height, PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(convertedBitmap)) {
-                g.DrawImage(bitmap, 0, 0);
-            }
-
-            var bitmapData = convertedBitmap.LockBits(
-                new Rectangle(0, 0, convertedBitmap.Width, convertedBitmap.Height),
+            // CaptureScreen 始终产生 32bppArgb 位图，直接锁定位图数据，避免再复制一整屏
+            var bitmapData = bitmap.LockBits(
+                new Rectangle(0, 0, bitmap.Width, bitmap.Height),
                 ImageLockMode.ReadOnly,
                 PixelFormat.Format32bppArgb);
 
             try {
                 // FromPixelData 只包装指针、不复制像素。必须 Clone 到 OpenCV 管理的内存，
                 // 否则 UnlockBits / 位图被回收后 Mat 仍指向已释放内存，模板匹配时会导致进程闪退。
-                using var wrapped = Mat.FromPixelData(convertedBitmap.Height, convertedBitmap.Width,
+                using var wrapped = Mat.FromPixelData(bitmap.Height, bitmap.Width,
                         MatType.CV_8UC4,
                         bitmapData.Scan0,
                         bitmapData.Stride);
                 return wrapped.Clone();
             } finally {
-                convertedBitmap.UnlockBits(bitmapData);
+                bitmap.UnlockBits(bitmapData);
             }
         }
 

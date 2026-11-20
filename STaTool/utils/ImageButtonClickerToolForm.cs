@@ -29,6 +29,8 @@ namespace STaTool.utils {
         private int _roundNumber = 0;
         private const int _checkDelay = 500;
         private const int _stepDelay = 500;
+        private const int _curveHeaderPreClickDelay = 2000;
+        private const int _blmPreClickDelay = 1000;
         private const int _updateDoubleClickGap = 500;
         private const int _curveFileCheckAttempts = 10;
         private const int _curveFileCheckDelay = 100;
@@ -45,6 +47,8 @@ namespace STaTool.utils {
             public int ClickGap { get; init; } = _updateDoubleClickGap;
             public bool ClickBelow { get; init; }
             public bool IsSaveStep { get; init; }
+            public int PreClickDelay { get; init; } = _stepDelay;
+            public int? RetryFromStepIndex { get; init; }
         }
 
         /// <summary>
@@ -52,9 +56,11 @@ namespace STaTool.utils {
         /// </summary>
         private static readonly StepDefinition[] _steps = {
             new() { Name = "更新", ClickCount = 2 },                                             // 不校验，点两次
-            new() { Name = "曲线表头", VerifyMode = ClickVerifyMode.Disappear, ClickBelow = true },  // 弹出新界面后按钮不可见
+            new() { Name = "曲线表头", VerifyMode = ClickVerifyMode.Disappear, ClickBelow = true,
+                    PreClickDelay = _curveHeaderPreClickDelay },                                  // 弹出新界面后按钮不可见
             new() { Name = "导出到crv", VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 3 },  // 等待 BLM 按钮出现
-            new() { Name = "BLM Curve", VerifyMode = ClickVerifyMode.Disappear },                    // 被弹窗挡住
+            new() { Name = "BLM Curve", VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 4,
+                    PreClickDelay = _blmPreClickDelay, RetryFromStepIndex = 2 },                 // 等保存按钮出现；点空则回退导出
             new() { Name = "保存", VerifyMode = ClickVerifyMode.Disappear, IsSaveStep = true },      // 保存
             new() { Name = "确认", VerifyMode = ClickVerifyMode.Disappear },                         // 确认
             new() { Name = "关闭", VerifyMode = ClickVerifyMode.Appear, AppearStepIndex = 0 },       // 等待更新按钮重新出现
@@ -208,15 +214,11 @@ namespace STaTool.utils {
                                     bool roundSucceeded = await RunRoundAsync(
                                         clicker, config.EnableSaveDialogNavigation, token);
 
-                                    if (roundSucceeded) {
-                                        // 重置 PLC 标志位
-                                        flagWriteOk = TrySetFlag(fx5UModbusClient, config.PlcFlagPos, false);
-                                        WidgetUtils.AppendMsg("曲线抓取完成。已重置PLC标识。");
-                                    } else {
-                                        // 向 PLC 报错，跳过本轮
-                                        flagWriteOk = TrySetFlag(fx5UModbusClient, config.PlcFlagPos, true);
-                                        WidgetUtils.AppendMsg("本轮曲线抓取失败，已跳过本轮抓取。");
-                                    }
+                                    // 成功时重置 PLC 标志位；失败时向 PLC 报错，跳过本轮
+                                    flagWriteOk = TrySetFlag(fx5UModbusClient, config.PlcFlagPos, !roundSucceeded);
+                                    WidgetUtils.AppendMsg(roundSucceeded
+                                        ? "曲线抓取完成。已重置PLC标识。"
+                                        : "本轮曲线抓取失败，已跳过本轮抓取。");
                                 } catch (OperationCanceledException) {
                                     throw;
                                 } catch (Exception ex) {
@@ -234,13 +236,6 @@ namespace STaTool.utils {
                             }
                         } catch (OperationCanceledException) {
                             break;
-                        } catch (Exception ex) {
-                            // 单轮异常不能结束整个抓取流程，否则 PLC 心跳会丢失
-                            log.Error($"本轮曲线抓取发生异常，已跳过本轮: {ex.Message}", ex);
-                            WidgetUtils.AppendMsg($"本轮曲线抓取发生异常，已跳过本轮: {ex.Message}");
-                            WidgetUtils.ShowErrorPopUp(
-                                $"本轮曲线抓取发生异常，已跳过本轮！\n\n{ex.Message}");
-                            TrySetFlag(fx5UModbusClient, config.PlcFlagPos, true);
                         }
 
                         await Task.Delay(_checkDelay, token);
@@ -274,10 +269,21 @@ namespace STaTool.utils {
             Stopwatch roundWatch = Stopwatch.StartNew();
             WidgetUtils.AppendMsg($"========== 第 {_roundNumber} 轮曲线抓取开始 ==========");
 
+            bool blmRetried = false;
+
+            void LogRoundFailure() => WidgetUtils.AppendMsg(
+                $"========== 第 {_roundNumber} 轮曲线抓取失败（耗时 {roundWatch.ElapsedMilliseconds}ms）==========");
+
             for (int i = 0; i < _imageButtons.Count; i++) {
                 token.ThrowIfCancellationRequested();
                 StepDefinition step = _steps[i];
                 WidgetUtils.AppendMsg($"── 步骤 {i + 1}/{_imageButtons.Count}：{step.Name}");
+
+                // 每个步骤点击前按各自配置等待，给界面留出状态切换时间
+                if (i > 0) {
+                    WidgetUtils.AppendMsg($"    点击前等待 {step.PreClickDelay}ms");
+                    await Task.Delay(step.PreClickDelay, token);
+                }
 
                 // 点击"保存"前一步：先把另存为对话框导航到配置目录，再删除旧曲线文件
                 if (step.IsSaveStep && !string.IsNullOrEmpty(_curveStoragePath)) {
@@ -307,8 +313,7 @@ namespace STaTool.utils {
                                 $"文件: {file}\n" +
                                 $"路径: {_curveStoragePath}\n\n" +
                                 $"请手动关闭占用该文件的程序后重试。");
-                            WidgetUtils.AppendMsg(
-                                $"========== 第 {_roundNumber} 轮曲线抓取失败（耗时 {roundWatch.ElapsedMilliseconds}ms）==========");
+                            LogRoundFailure();
                             return false;
                         }
                     }
@@ -329,16 +334,25 @@ namespace STaTool.utils {
                 stepWatch.Stop();
 
                 if (!clicked) {
-                    log.Warn($"按钮点击失败: {_imageButtons[i]}, 图片: {btnImg}");
                     WidgetUtils.AppendMsg(
                         $"    步骤 {i + 1} 失败：{step.Name}，耗时 {stepWatch.ElapsedMilliseconds}ms");
+
+                    // BLM 点空时列表同样消失，只能靠回退「导出」重新弹出列表再试
+                    if (step.RetryFromStepIndex is int retryFrom && !blmRetried) {
+                        blmRetried = true;
+                        log.Warn($"按钮点击失败，回退到步骤 {retryFrom + 1} 重试: {_imageButtons[i]}, 图片: {btnImg}");
+                        WidgetUtils.AppendMsg($"    回退到步骤 {retryFrom + 1} 重新执行");
+                        i = retryFrom - 1;
+                        continue;
+                    }
+
+                    log.Warn($"按钮点击失败: {_imageButtons[i]}, 图片: {btnImg}");
                     WidgetUtils.ShowErrorPopUp(
                         $"按钮操作失败，已中止本轮抓取！\n\n" +
                         $"按钮: {_imageButtons[i]}\n" +
                         $"图片: {btnImg}\n\n" +
                         $"请检查界面状态后重新触发。");
-                    WidgetUtils.AppendMsg(
-                        $"════ 第 {_roundNumber} 轮曲线抓取失败（耗时 {roundWatch.ElapsedMilliseconds}ms）════");
+                    LogRoundFailure();
                     return false;
                 }
 
@@ -354,10 +368,6 @@ namespace STaTool.utils {
                         WidgetUtils.AppendMsg("    第 2 次点击失败（仅记录，不中止本轮）");
                     }
                 }
-
-                // 本步骤校验通过后固定等待 500ms，再执行下一步，给界面留出容错时间
-                WidgetUtils.AppendMsg($"    等待 {_stepDelay}ms 后执行下一步");
-                await Task.Delay(_stepDelay, token);
             }
 
             // 全部按钮点击完成后校验：配置目录中的曲线文件必须已在本轮被重新写入
@@ -369,8 +379,7 @@ namespace STaTool.utils {
                     $"保存失败：配置目录中未发现新的曲线文件！\n\n" +
                     $"路径: {_curveStoragePath}\n\n" +
                     $"请检查「另存为」对话框中的路径是否正确。");
-                WidgetUtils.AppendMsg(
-                    $"════ 第 {_roundNumber} 轮曲线抓取失败（耗时 {roundWatch.ElapsedMilliseconds}ms）════");
+                LogRoundFailure();
                 return false;
             }
 
@@ -485,10 +494,8 @@ namespace STaTool.utils {
                 if (_mainForm != null && !_mainForm.IsDisposed) {
                     _mainForm.WindowState = FormWindowState.Normal;
                 }
-            } catch (ObjectDisposedException) {
-                // 窗口已销毁，忽略
             } catch (InvalidOperationException) {
-                // 窗口正在销毁，忽略
+                // 窗口正在/已经销毁（含 ObjectDisposedException），忽略
             }
         }
 

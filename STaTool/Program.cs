@@ -19,8 +19,7 @@ namespace STaTool {
             // 单实例校验：已有实例在运行时直接退出，避免多个实例同时操作仪器/PLC
             using Mutex mutex = new Mutex(true, MUTEX_NAME, out bool createdNew);
             if (!createdNew) {
-                MessageBox.Show("STaTool 已经在运行，请勿重复启动。", "提示",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                WidgetUtils.ShowNoticePopUp("STaTool 已经在运行，请勿重复启动。");
                 return;
             }
 

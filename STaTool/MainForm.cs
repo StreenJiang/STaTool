@@ -20,6 +20,11 @@ namespace STaTool {
             // Initialize component
             InitializeComponent();
 
+            // .NET 6 WinForms 已知问题（dotnet/winforms#9293）：AutoScaleMode.Dpi 下，
+            // GroupBox 内的 AutoSize 控件会被 DPI 与字体重复缩放，在非设计 DPI 的机器上
+            // 表现为文字被压缩、下半部分被遮挡。重新触发一次 1:1 缩放可修正布局。
+            Scale(new SizeF(1F, 1F));
+
             // Load config
             config = FileUtil.LoadConfig();
 
@@ -157,19 +162,18 @@ namespace STaTool {
             base.OnShown(e);
 
             // 窗口最小尺寸以“所有控件刚好放下”为准，控件自身尺寸不变。
-            // 不再按桌面宽度收缩窗口，否则小分辨率下右侧控件会被裁掉。
-            Size required = GetRequiredWindowSize();
-            MinimumSize = required;
-
-            if (Width < required.Width || Height < required.Height) {
-                Size = new Size(Math.Max(Width, required.Width), Math.Max(Height, required.Height));
-            }
+            // 设置 MinimumSize 时 WinForms 会立即把小于该值的窗口撑开。
+            MinimumSize = GetRequiredWindowSize();
 
             // 窗口比屏幕还大时靠左上对齐，保证左侧和顶部控件可见
             Rectangle workingArea = Screen.FromControl(this).WorkingArea;
             Location = new Point(
                 Math.Max(workingArea.Left, Math.Min(Left, workingArea.Right - Width)),
                 Math.Max(workingArea.Top, Math.Min(Top, workingArea.Bottom - Height)));
+
+            // 记录显示环境，便于排查客户机器上的 DPI 缩放问题
+            log.Info($"显示环境：DeviceDpi={DeviceDpi}，缩放基线={CurrentAutoScaleDimensions}，" +
+                     $"自动启动复选框={checkBox_auto_startup.Bounds}，自动抓取复选框={checkBox_auto_fetch.Bounds}");
         }
 
         /// <summary>

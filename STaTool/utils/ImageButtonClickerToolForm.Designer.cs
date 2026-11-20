@@ -36,7 +36,7 @@
             // label_info
             //
             label_info.AutoSize = true;
-            label_info.Location = new Point(110, 18);
+            label_info.Location = new Point(223, 18);
             label_info.Name = "label_info";
             label_info.Size = new Size(214, 24);
             label_info.TabIndex = 0;
@@ -44,7 +44,7 @@
             //
             // button_start_fetch
             //
-            button_start_fetch.Location = new Point(94, 332);
+            button_start_fetch.Location = new Point(204, 332);
             button_start_fetch.Name = "button_start_fetch";
             button_start_fetch.Size = new Size(112, 34);
             button_start_fetch.TabIndex = 1;
@@ -54,7 +54,7 @@
             // button_stop_fetch
             //
             button_stop_fetch.Enabled = false;
-            button_stop_fetch.Location = new Point(234, 332);
+            button_stop_fetch.Location = new Point(344, 332);
             button_stop_fetch.Name = "button_stop_fetch";
             button_stop_fetch.Size = new Size(112, 34);
             button_stop_fetch.TabIndex = 1;
@@ -105,7 +105,7 @@
             textBox_tool_log.Name = "textBox_tool_log";
             textBox_tool_log.ReadOnly = true;
             textBox_tool_log.ScrollBars = ScrollBars.Both;
-            textBox_tool_log.Size = new Size(408, 188);
+            textBox_tool_log.Size = new Size(628, 188);
             textBox_tool_log.TabIndex = 4;
             textBox_tool_log.TabStop = false;
             textBox_tool_log.WordWrap = false;
@@ -114,7 +114,7 @@
             //
             AutoScaleDimensions = new SizeF(144F, 144F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(440, 380);
+            ClientSize = new Size(660, 380);
             Controls.Add(textBox_tool_log);
             Controls.Add(label_log);
             Controls.Add(textBox_check_interval);
