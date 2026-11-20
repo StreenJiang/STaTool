@@ -21,10 +21,14 @@ namespace STaTool.utils {
     public class ImageRecognitionClicker {
         private ILog log;
         private readonly InputSimulator _inputSimulator = new InputSimulator();
-        private const int RETRY_DELAY = 100;
-        private const int LOCATE_RETRIES = 3;
-        private const int VERIFY_TIMEOUT = 2000;
         private const int STEP_DELAY = 500;
+
+        /// <summary>定位失败后的重试次数。</summary>
+        public int LocateRetries { get; init; } = 3;
+        /// <summary>定位重试间隔，同时用于点击后校验的轮询间隔。</summary>
+        public int LocateRetryDelayMs { get; init; } = 100;
+        /// <summary>点击后校验的最长等待时间。</summary>
+        public int VerifyTimeoutMs { get; init; } = 2000;
 
         public bool InitOk { get; set; } = true;
 
@@ -40,8 +44,8 @@ namespace STaTool.utils {
         }
 
         /// <summary>
-        /// 通过图像识别点击按钮。点击前定位失败按 100ms 间隔重试，最多 3 次；
-        /// 点击后按 verifyMode 校验，校验期间每 100ms 轮询一次，最多等待 2 秒，不会重复点击。
+        /// 通过图像识别点击按钮。点击前定位失败按 <see cref="LocateRetryDelayMs"/> 间隔重试，最多 <see cref="LocateRetries"/> 次；
+        /// 点击后按 verifyMode 校验，校验期间周期轮询，最多等待 <see cref="VerifyTimeoutMs"/>，不会重复点击。
         /// </summary>
         /// <param name="templateImagePath">按钮模板图片路径(PNG)</param>
         /// <param name="verifyMode">点击后的校验方式</param>
@@ -78,7 +82,7 @@ namespace STaTool.utils {
             return PollUntil(
                 () => FindTemplate(templateMat, templateImagePath, threshold, clickBelow) == null,
                 "校验通过：按钮图片已消失",
-                $"校验超时：按钮图片在 {VERIFY_TIMEOUT}ms 内仍未消失");
+                $"校验超时：按钮图片在 {VerifyTimeoutMs}ms 内仍未消失");
         }
 
         /// <summary>
@@ -98,19 +102,21 @@ namespace STaTool.utils {
             return await PollUntil(
                 () => FindTemplate(appearMat, appearImagePath, threshold, clickBelow: false) != null,
                 $"校验通过：目标图片「{Path.GetFileName(appearImagePath)}」已出现",
-                $"校验超时：目标图片「{Path.GetFileName(appearImagePath)}」在 {VERIFY_TIMEOUT}ms 内未出现");
+                $"校验超时：目标图片「{Path.GetFileName(appearImagePath)}」在 {VerifyTimeoutMs}ms 内未出现");
         }
 
         /// <summary>
-        /// 按 100ms 间隔轮询，直到条件成立；超时记录日志并返回 false。
+        /// 按固定间隔轮询，直到条件成立；超时记录日志并返回 false。
         /// </summary>
         private async Task<bool> PollUntil(Func<bool> condition, string successMessage, string timeoutMessage) {
-            for (int waited = 0; waited <= VERIFY_TIMEOUT; waited += RETRY_DELAY) {
+            // 间隔为 0 时 waited 无法推进，会永久挂起；校验已拒绝该配置，这里再做兜底
+            int delay = Math.Max(1, LocateRetryDelayMs);
+            for (int waited = 0; waited <= VerifyTimeoutMs; waited += delay) {
                 if (condition()) {
                     WidgetUtils.AppendMsg($"    {successMessage}");
                     return true;
                 }
-                await Task.Delay(RETRY_DELAY);
+                await Task.Delay(delay);
             }
 
             log.Warn(timeoutMessage);
@@ -168,10 +174,10 @@ namespace STaTool.utils {
         }
 
         /// <summary>
-        /// 定位并点击一次，定位失败按 100ms 间隔重试，最多 3 次。
+        /// 定位并点击一次，定位失败按间隔重试，最多 <see cref="LocateRetries"/> 次。
         /// </summary>
         private async Task<bool> ClickOnce(Mat templateMat, string templateImagePath, double threshold, bool clickBelow) {
-            for (int attempt = 1; attempt <= LOCATE_RETRIES; attempt++) {
+            for (int attempt = 1; attempt <= LocateRetries; attempt++) {
                 var point = FindTemplate(templateMat, templateImagePath, threshold, clickBelow);
                 if (point.HasValue) {
                     ClickAt(point.Value.X, point.Value.Y);
@@ -179,13 +185,13 @@ namespace STaTool.utils {
                     return true;
                 }
 
-                if (attempt < LOCATE_RETRIES) {
-                    await Task.Delay(RETRY_DELAY);
+                if (attempt < LocateRetries) {
+                    await Task.Delay(LocateRetryDelayMs);
                 }
             }
 
-            log.Warn($"Cannot find matched button with image template [{templateImagePath}] after {LOCATE_RETRIES} attempts.");
-            WidgetUtils.AppendMsg($"    定位失败：连续 {LOCATE_RETRIES} 次未找到按钮模板");
+            log.Warn($"Cannot find matched button with image template [{templateImagePath}] after {LocateRetries} attempts.");
+            WidgetUtils.AppendMsg($"    定位失败：连续 {LocateRetries} 次未找到按钮模板");
             return false;
         }
 

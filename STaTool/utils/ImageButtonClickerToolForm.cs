@@ -28,46 +28,7 @@ namespace STaTool.utils {
         private volatile bool _waitFlagClear = false;
         private int _roundNumber = 0;
         private const int _checkDelay = 500;
-        private const int _stepDelay = 500;
-        private const int _curveHeaderPreClickDelay = 2000;
-        // 与 1.0.10 之前的默认点击间隔一致：弹出 BLM 列表后需等 2 秒才能稳定点中
-        private const int _blmPreClickDelay = 2000;
         private const int _updateDoubleClickGap = 500;
-        // 导出未弹出 BLM、BLM 点空时，各自每轮最多回退的次数
-        private const int _maxStepRetries = 3;
-        private const int _curveFileCheckAttempts = 10;
-        private const int _curveFileCheckDelay = 100;
-        private static readonly string[] _curveFiles = { "Curves graph_ang.crv", "Curves graph.crv" };
-
-        /// <summary>
-        /// 单个步骤的点击与校验行为。
-        /// </summary>
-        private sealed class StepDefinition {
-            public string Name { get; init; } = "";
-            public ClickVerifyMode VerifyMode { get; init; }
-            public bool ClickTwice { get; init; }
-            public bool ClickBelow { get; init; }
-            public bool IsSaveStep { get; init; }
-            public int PreClickDelay { get; init; } = _stepDelay;
-            public int? RetryFromStepIndex { get; init; }
-        }
-
-        /// <summary>
-        /// 按钮顺序与 MainForm.ButtonStartFetch_Click 中构造的按钮列表一致。
-        /// Appear 校验统一等待「下一步」的按钮图片出现（最后一步回绕到第一步）。
-        /// </summary>
-        private static readonly StepDefinition[] _steps = {
-            new() { Name = "更新", ClickTwice = true },                                          // 不校验，点两次
-            new() { Name = "曲线表头", VerifyMode = ClickVerifyMode.Disappear, ClickBelow = true,
-                    PreClickDelay = _curveHeaderPreClickDelay },                                  // 弹出新界面后按钮不可见
-            new() { Name = "导出到crv", VerifyMode = ClickVerifyMode.Appear,
-                    RetryFromStepIndex = 2 },                                                     // 等 BLM 出现；没弹出则重点导出
-            new() { Name = "BLM Curve", VerifyMode = ClickVerifyMode.Appear,
-                    PreClickDelay = _blmPreClickDelay, RetryFromStepIndex = 2 },                 // 等保存按钮出现；点空则回退导出
-            new() { Name = "保存", VerifyMode = ClickVerifyMode.Disappear, IsSaveStep = true },      // 保存
-            new() { Name = "确认", VerifyMode = ClickVerifyMode.Disappear },                         // 确认
-            new() { Name = "关闭", VerifyMode = ClickVerifyMode.Appear },                            // 等待更新按钮重新出现
-        };
 
         public ImageButtonClickerToolForm(MainForm mainForm,
                                           List<string> imageButtons,
@@ -149,6 +110,21 @@ namespace STaTool.utils {
                 return;
             }
 
+            CaptureFlowLoadResult flowResult = CaptureFlowLoader.Load();
+            if (flowResult.Error != null) {
+                WidgetUtils.ShowErrorPopUp(
+                    $"抓取流程配置有误，已拒绝开始：\n\n{flowResult.Error}\n\n文件：{CaptureFlowLoader.DefaultPath}");
+                return;
+            }
+
+            CaptureFlow flow = flowResult.Flow!;
+            if (flowResult.UsedDefault) {
+                WidgetUtils.AppendMsg("未找到 capture-flow.json，使用内置默认流程");
+            }
+            foreach (string line in CaptureFlowLoader.Describe(flow)) {
+                WidgetUtils.AppendMsg(line);
+            }
+
             // Create modbus client
             var fx5UModbusClient = new Fx5uModbusClient();
             try {
@@ -178,7 +154,12 @@ namespace STaTool.utils {
                 log.Info("Start fetching curve data...");
 
                 var plcService = new PlcPollingService(fx5UModbusClient);
-                var clicker = new ImageRecognitionClicker { ParkPoint = parkPoint };
+                var clicker = new ImageRecognitionClicker {
+                    ParkPoint = parkPoint,
+                    LocateRetries = flow.Engine.LocateRetries,
+                    LocateRetryDelayMs = flow.Engine.LocateRetryDelayMs,
+                    VerifyTimeoutMs = flow.Engine.VerifyTimeoutMs,
+                };
 
                 if (!clicker.InitOk) {
                     WidgetUtils.AppendMsg("图像识别初始化失败，请检查截图是否正确！");
@@ -218,7 +199,7 @@ namespace STaTool.utils {
 
                                 try {
                                     bool roundSucceeded = await RunRoundAsync(
-                                        clicker, config.EnableSaveDialogNavigation, token);
+                                        clicker, flow, config.EnableSaveDialogNavigation, token);
 
                                     // 成功时重置 PLC 标志位；失败时向 PLC 报错，跳过本轮
                                     flagWriteOk = TrySetFlag(fx5UModbusClient, config.PlcFlagPos, !roundSucceeded);
@@ -268,28 +249,28 @@ namespace STaTool.utils {
         /// <summary>
         /// 执行一轮按钮点击流程。任一环节失败会弹窗并返回 false。
         /// </summary>
-        private async Task<bool> RunRoundAsync(ImageRecognitionClicker clicker,
+        private async Task<bool> RunRoundAsync(ImageRecognitionClicker clicker, CaptureFlow flow,
                                                bool enableSaveDialogNavigation, CancellationToken token) {
             DateTime roundStart = DateTime.Now;
             _roundNumber++;
             Stopwatch roundWatch = Stopwatch.StartNew();
             WidgetUtils.AppendMsg($"========== 第 {_roundNumber} 轮曲线抓取开始 ==========");
 
-            // 每个步骤每轮最多回退 _maxStepRetries 次（导出、BLM 各自独立计数）
-            int[] stepRetryCount = new int[_imageButtons.Count];
+            // 每个步骤独立记录回退阶段与次数，每轮重置
+            var fallback = new FallbackTracker(flow);
 
             void LogRoundFailure() => WidgetUtils.AppendMsg(
                 $"========== 第 {_roundNumber} 轮曲线抓取失败（耗时 {roundWatch.ElapsedMilliseconds}ms）==========");
 
-            for (int i = 0; i < _imageButtons.Count; i++) {
+            for (int i = 0; i < flow.Steps.Count; i++) {
                 token.ThrowIfCancellationRequested();
-                StepDefinition step = _steps[i];
-                WidgetUtils.AppendMsg($"── 步骤 {i + 1}/{_imageButtons.Count}：{step.Name}");
+                FlowStep step = flow.Steps[i];
+                WidgetUtils.AppendMsg($"── 步骤 {i + 1}/{flow.Steps.Count}：{step.Name}");
 
                 // 每个步骤点击前按各自配置等待，给界面留出状态切换时间
-                if (i > 0) {
-                    WidgetUtils.AppendMsg($"    点击前等待 {step.PreClickDelay}ms");
-                    await Task.Delay(step.PreClickDelay, token);
+                if (step.PreClickDelayMs > 0) {
+                    WidgetUtils.AppendMsg($"    点击前等待 {step.PreClickDelayMs}ms");
+                    await Task.Delay(step.PreClickDelayMs, token);
                 }
 
                 // 点击"保存"前一步：先把另存为对话框导航到配置目录，再删除旧曲线文件
@@ -300,7 +281,7 @@ namespace STaTool.utils {
                         WidgetUtils.AppendMsg("    已关闭另存为路径导航，跳过该步骤");
                     }
 
-                    foreach (var file in _curveFiles) {
+                    foreach (var file in flow.AfterRound.CurveFiles) {
                         string filePath = Path.Combine(_curveStoragePath, file);
                         try {
                             if (File.Exists(filePath)) {
@@ -326,18 +307,20 @@ namespace STaTool.utils {
                     }
                 }
 
-                string btnImg = FileUtil.GetImagePath(_imageButtons[i]);
-                string? appearImg = step.VerifyMode == ClickVerifyMode.Appear
-                    ? FileUtil.GetImagePath(_imageButtons[(i + 1) % _imageButtons.Count])
+                string buttonImageName = _imageButtons[ButtonRoles.IndexOf(step.Button)];
+                string btnImg = FileUtil.GetImagePath(buttonImageName);
+                ClickVerifyMode verifyMode = VerifyModes.ToClickVerifyMode(step.Verify.Mode);
+                string? appearImg = verifyMode == ClickVerifyMode.Appear && !string.IsNullOrEmpty(step.Verify.Image)
+                    ? FileUtil.GetImagePath(_imageButtons[ButtonRoles.IndexOf(step.Verify.Image)])
                     : null;
 
                 WidgetUtils.AppendMsg($"    模板图片：{Path.GetFileName(btnImg)}"
                     + (step.ClickBelow ? "（点击模板下方）" : ""));
-                WidgetUtils.AppendMsg($"    校验方式：{DescribeVerify(step, appearImg)}"
+                WidgetUtils.AppendMsg($"    校验方式：{VerifyModes.Describe(step.Verify)}"
                     + (step.ClickTwice ? "；点击两次" : ""));
 
                 Stopwatch stepWatch = Stopwatch.StartNew();
-                bool clicked = await clicker.ClickButtonByImage(btnImg, step.VerifyMode, appearImg,
+                bool clicked = await clicker.ClickButtonByImage(btnImg, verifyMode, appearImg,
                                                                 clickBelow: step.ClickBelow);
                 stepWatch.Stop();
 
@@ -345,20 +328,20 @@ namespace STaTool.utils {
                     WidgetUtils.AppendMsg(
                         $"    步骤 {i + 1} 失败：{step.Name}，耗时 {stepWatch.ElapsedMilliseconds}ms");
 
-                    // 导出点空不弹出 BLM 列表，BLM 点空时列表同样消失——两者都回退「导出」重新弹出再试
-                    if (step.RetryFromStepIndex is int retryFrom && stepRetryCount[i] < _maxStepRetries) {
-                        stepRetryCount[i]++;
-                        log.Warn($"按钮点击失败，回退到步骤 {retryFrom + 1} 重试（第 {stepRetryCount[i]}/{_maxStepRetries} 次）: {_imageButtons[i]}, 图片: {btnImg}");
+                    // 按流程配置的有序回退列表重试（如导出失败先重试自身，再回退曲线表头）
+                    int retryIndex = fallback.NextRetry(i, out int attempt);
+                    if (retryIndex >= 0) {
+                        log.Warn($"按钮点击失败，回退到步骤 {retryIndex + 1} 重试（第 {attempt}/{flow.MaxStepRetries} 次）: {buttonImageName}, 图片: {btnImg}");
                         WidgetUtils.AppendMsg(
-                            $"    回退到步骤 {retryFrom + 1} 重新执行（第 {stepRetryCount[i]}/{_maxStepRetries} 次）");
-                        i = retryFrom - 1;
+                            $"    回退到步骤 {retryIndex + 1} 重新执行（第 {attempt}/{flow.MaxStepRetries} 次）");
+                        i = retryIndex - 1;
                         continue;
                     }
 
-                    log.Warn($"按钮点击失败: {_imageButtons[i]}, 图片: {btnImg}");
+                    log.Warn($"按钮点击失败: {buttonImageName}, 图片: {btnImg}");
                     WidgetUtils.ShowErrorPopUp(
                         $"按钮操作失败，已中止本轮抓取！\n\n" +
-                        $"按钮: {_imageButtons[i]}\n" +
+                        $"按钮: {buttonImageName}\n" +
                         $"图片: {btnImg}\n\n" +
                         $"请检查界面状态后重新触发。");
                     LogRoundFailure();
@@ -373,7 +356,7 @@ namespace STaTool.utils {
                     WidgetUtils.AppendMsg($"    执行第 2 次点击（间隔 {_updateDoubleClickGap}ms）");
                     await Task.Delay(_updateDoubleClickGap, token);
                     if (!await clicker.ClickButtonByImage(btnImg, ClickVerifyMode.None)) {
-                        log.Warn($"按钮第二次点击失败: {_imageButtons[i]}, 图片: {btnImg}");
+                        log.Warn($"按钮第二次点击失败: {buttonImageName}, 图片: {btnImg}");
                         WidgetUtils.AppendMsg("    第 2 次点击失败（仅记录，不中止本轮）");
                     }
                 }
@@ -381,7 +364,7 @@ namespace STaTool.utils {
 
             // 全部按钮点击完成后校验：配置目录中的曲线文件必须已在本轮被重新写入
             if (!string.IsNullOrEmpty(_curveStoragePath)
-                && !await WaitForCurveFileSaved(_curveStoragePath, roundStart)) {
+                && !await WaitForCurveFileSaved(_curveStoragePath, roundStart, flow.AfterRound)) {
                 log.Warn($"保存后未在配置目录中发现新的曲线文件: {_curveStoragePath}");
                 WidgetUtils.AppendMsg($"    保存校验失败：{_curveStoragePath} 下未发现本轮写入的曲线文件");
                 WidgetUtils.ShowErrorPopUp(
@@ -401,12 +384,6 @@ namespace STaTool.utils {
         /// <summary>
         /// 将步骤的校验方式转成日志可读文本。
         /// </summary>
-        private static string DescribeVerify(StepDefinition step, string? appearImg) => step.VerifyMode switch {
-            ClickVerifyMode.Disappear => "点击后等待按钮图片消失",
-            ClickVerifyMode.Appear => $"点击后等待「{Path.GetFileNameWithoutExtension(appearImg ?? string.Empty)}」图片出现",
-            _ => "不校验",
-        };
-
         private void ActionsBeforeStarting(int checkInterval, Config config) {
             // Update config
             config.CheckInterval = checkInterval;
@@ -445,12 +422,13 @@ namespace STaTool.utils {
         }
 
         /// <summary>
-        /// 轮询检查配置目录中的曲线文件是否已在本轮被重新写入（最多等待约 1 秒）。
+        /// 轮询检查配置目录中的曲线文件是否已在本轮被重新写入（次数与间隔来自流程配置）。
         /// </summary>
-        private async Task<bool> WaitForCurveFileSaved(string storagePath, DateTime roundStart) {
-            for (int attempt = 0; attempt < _curveFileCheckAttempts; attempt++) {
+        private async Task<bool> WaitForCurveFileSaved(string storagePath, DateTime roundStart,
+                                                       AfterRoundOptions options) {
+            for (int attempt = 0; attempt < options.CheckAttempts; attempt++) {
                 try {
-                    foreach (var file in _curveFiles) {
+                    foreach (var file in options.CurveFiles) {
                         string filePath = Path.Combine(storagePath, file);
                         if (!File.Exists(filePath)) {
                             continue;
@@ -465,7 +443,7 @@ namespace STaTool.utils {
                 } catch (Exception ex) {
                     log.Warn($"检查曲线文件保存结果失败: {ex.Message}", ex);
                 }
-                await Task.Delay(_curveFileCheckDelay);
+                await Task.Delay(options.CheckDelayMs);
             }
             return false;
         }

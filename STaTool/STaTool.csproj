@@ -23,6 +23,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Update="capture-flow.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="capture-flow.json" LogicalName="STaTool.utils.capture-flow.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Compile Update="Properties\Resources.Designer.cs">
       <DesignTime>True</DesignTime>
       <AutoGen>True</AutoGen>

@@ -1,0 +1,39 @@
+{
+  // 抓取流程：步骤自上而下执行。
+  // button 角色对应主界面配置的 7 张按钮图片：update/crvHeader/export/blm/save/ok/close。
+  // verify.mode：none=不校验，disappear=等按钮图片消失，appear=等 image 指定角色的图片出现。
+  // fallback：1 基步骤序号，失败时按顺序回退；每步每阶段最多重试 maxStepRetries 次。
+  "engine": {
+    "locateRetries": 3,
+    "locateRetryDelayMs": 100,
+    "verifyTimeoutMs": 2000
+  },
+  "maxStepRetries": 3,
+  "steps": [
+    { "name": "更新", "action": "click", "button": "update",
+      "verify": { "mode": "none" }, "clickTwice": true, "preClickDelayMs": 0 },
+
+    { "name": "曲线表头", "action": "click", "button": "crvHeader",
+      "verify": { "mode": "disappear" }, "clickBelow": true, "preClickDelayMs": 2000 },
+
+    { "name": "导出到crv", "action": "click", "button": "export",
+      "verify": { "mode": "appear", "image": "blm" }, "fallback": [3, 2] },
+
+    { "name": "BLM Curve", "action": "click", "button": "blm",
+      "verify": { "mode": "appear", "image": "save" }, "preClickDelayMs": 2000, "fallback": [3] },
+
+    { "name": "保存", "action": "click", "button": "save",
+      "verify": { "mode": "disappear" }, "isSaveStep": true },
+
+    { "name": "确认", "action": "click", "button": "ok",
+      "verify": { "mode": "disappear" } },
+
+    { "name": "关闭", "action": "click", "button": "close",
+      "verify": { "mode": "appear", "image": "update" } }
+  ],
+  "afterRound": {
+    "curveFiles": ["Curves graph_ang.crv", "Curves graph.crv"],
+    "checkAttempts": 10,
+    "checkDelayMs": 100
+  }
+}
