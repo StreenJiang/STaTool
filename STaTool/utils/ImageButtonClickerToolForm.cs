@@ -33,6 +33,8 @@ namespace STaTool.utils {
         // 与 1.0.10 之前的默认点击间隔一致：弹出 BLM 列表后需等 2 秒才能稳定点中
         private const int _blmPreClickDelay = 2000;
         private const int _updateDoubleClickGap = 500;
+        // 导出未弹出 BLM、BLM 点空时，各自每轮最多回退的次数
+        private const int _maxStepRetries = 3;
         private const int _curveFileCheckAttempts = 10;
         private const int _curveFileCheckDelay = 100;
         private static readonly string[] _curveFiles = { "Curves graph_ang.crv", "Curves graph.crv" };
@@ -58,7 +60,8 @@ namespace STaTool.utils {
             new() { Name = "更新", ClickTwice = true },                                          // 不校验，点两次
             new() { Name = "曲线表头", VerifyMode = ClickVerifyMode.Disappear, ClickBelow = true,
                     PreClickDelay = _curveHeaderPreClickDelay },                                  // 弹出新界面后按钮不可见
-            new() { Name = "导出到crv", VerifyMode = ClickVerifyMode.Appear },                     // 等待 BLM 按钮出现
+            new() { Name = "导出到crv", VerifyMode = ClickVerifyMode.Appear,
+                    RetryFromStepIndex = 2 },                                                     // 等 BLM 出现；没弹出则重点导出
             new() { Name = "BLM Curve", VerifyMode = ClickVerifyMode.Appear,
                     PreClickDelay = _blmPreClickDelay, RetryFromStepIndex = 2 },                 // 等保存按钮出现；点空则回退导出
             new() { Name = "保存", VerifyMode = ClickVerifyMode.Disappear, IsSaveStep = true },      // 保存
@@ -272,7 +275,8 @@ namespace STaTool.utils {
             Stopwatch roundWatch = Stopwatch.StartNew();
             WidgetUtils.AppendMsg($"========== 第 {_roundNumber} 轮曲线抓取开始 ==========");
 
-            bool blmRetried = false;
+            // 每个步骤每轮最多回退 _maxStepRetries 次（导出、BLM 各自独立计数）
+            int[] stepRetryCount = new int[_imageButtons.Count];
 
             void LogRoundFailure() => WidgetUtils.AppendMsg(
                 $"========== 第 {_roundNumber} 轮曲线抓取失败（耗时 {roundWatch.ElapsedMilliseconds}ms）==========");
@@ -341,11 +345,12 @@ namespace STaTool.utils {
                     WidgetUtils.AppendMsg(
                         $"    步骤 {i + 1} 失败：{step.Name}，耗时 {stepWatch.ElapsedMilliseconds}ms");
 
-                    // BLM 点空时列表同样消失，只能靠回退「导出」重新弹出列表再试
-                    if (step.RetryFromStepIndex is int retryFrom && !blmRetried) {
-                        blmRetried = true;
-                        log.Warn($"按钮点击失败，回退到步骤 {retryFrom + 1} 重试: {_imageButtons[i]}, 图片: {btnImg}");
-                        WidgetUtils.AppendMsg($"    回退到步骤 {retryFrom + 1} 重新执行");
+                    // 导出点空不弹出 BLM 列表，BLM 点空时列表同样消失——两者都回退「导出」重新弹出再试
+                    if (step.RetryFromStepIndex is int retryFrom && stepRetryCount[i] < _maxStepRetries) {
+                        stepRetryCount[i]++;
+                        log.Warn($"按钮点击失败，回退到步骤 {retryFrom + 1} 重试（第 {stepRetryCount[i]}/{_maxStepRetries} 次）: {_imageButtons[i]}, 图片: {btnImg}");
+                        WidgetUtils.AppendMsg(
+                            $"    回退到步骤 {retryFrom + 1} 重新执行（第 {stepRetryCount[i]}/{_maxStepRetries} 次）");
                         i = retryFrom - 1;
                         continue;
                     }
